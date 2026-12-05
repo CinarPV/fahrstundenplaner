@@ -2616,3 +2616,24 @@ begin
 end $$;
 revoke all on function public.export_backups(text) from public;
 grant execute on function public.export_backups(text) to anon;
+
+-- ===== Paket 05.12.2026: Schüler-Kalender „alles vergeben“ / „noch nicht freigegeben“ + fester Freigabe-Termin =====
+-- Fahrlehrer/in legt fest, wann neue Fahrstunden freigegeben werden (z. B. jeden Freitag ab 19:00 Uhr) – wiederholt sich jede Woche
+alter table public.settings add column if not exists release_weekday smallint check (release_weekday between 1 and 7);  -- 1 = Montag … 7 = Sonntag
+alter table public.settings add column if not exists release_time time;
+
+-- Je Tag nur Zahlen (keine Namen): wie viele Termine freigegeben wurden und wie viele davon schon fest vergeben sind
+create or replace function public.calendar_day_counts(p_from timestamptz, p_to timestamptz)
+returns table (day date, total int, taken int)
+language sql stable security definer set search_path = public as $$
+  select (s.starts_at at time zone 'Europe/Berlin')::date,
+         count(*)::int,
+         count(*) filter (where exists (select 1 from bookings b where b.slot_id = s.id and b.status in ('confirmed', 'offered')))::int
+  from slots s
+  where s.starts_at >= p_from and s.starts_at < p_to and s.starts_at > now()
+    and s.teacher_id = my_teacher_id()
+    and not is_time_off(s.teacher_id, s.starts_at)
+    and is_active()
+  group by 1 order by 1;
+$$;
+grant execute on function public.calendar_day_counts(timestamptz, timestamptz) to authenticated;

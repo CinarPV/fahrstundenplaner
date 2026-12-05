@@ -1077,3 +1077,6 @@ html.dark .move-sec input { background: #fff; color: #1f2328; }
 .cl-row.off-day .cl-name { font-weight: 600; }
 .cl-row.off-day .cl-min { font-weight: 500; opacity: .8; }
 .cl-row.empty-day { opacity: .55; font-style: italic; }
+/* Schüler-Kalender: Tag ausgebucht / Woche noch nicht freigegeben */
+.slot.full-day { background: var(--card, #fff); border: 1.5px dashed var(--border); color: var(--muted); cursor: default; }
+.release-note b { display: block; margin-bottom: 2px; }

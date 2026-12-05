@@ -6560,6 +6560,7 @@ function adminSettings() {
       "). ", legalLink("impressum", "Impressum ansehen")) : null,
     group("📅", "Buchungsregeln", sum.rules,
       bookingWindowSettings(),
+      releaseSettings(),
       queueSettings(),
       el("h3", { style: "margin-top:18px" }, "Höchstzahl Fahrstunden pro Woche"),
       el("p", { class: "muted small" }, "So viele Termine darf ein/e Schüler/in pro Woche (Mo–So) anfragen bzw. haben, z. B. 1 oder 2. 0 = unbegrenzt. Will er/sie mehr, kann er/sie um eine Ausnahme bitten. Einzelne Schüler/innen (z. B. vor der Prüfung) kannst du auf ihrer Karte freigeben."),
@@ -6599,16 +6600,57 @@ function adminSettings() {
   );
 }
 
+// 🗓 Fester Freigabe-Termin: „Neue Fahrstunden gibt es jeden Freitag ab 19:00 Uhr“ – wiederholt sich jede Woche
+const WEEKDAY_FULL = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
+function nextRelease(st = state.settings) {
+  if (!st || !st.release_weekday || !st.release_time) return null;
+  const [h, m] = String(st.release_time).split(":").map(Number);
+  const d = new Date(); d.setHours(h, m, 0, 0);
+  const isoNow = ((new Date().getDay() + 6) % 7) + 1;   // 1 = Montag
+  let add = (st.release_weekday - isoNow + 7) % 7;
+  if (add === 0 && d.getTime() <= Date.now()) add = 7;
+  d.setDate(d.getDate() + add);
+  return d;
+}
+function releaseText(st = state.settings) {
+  const n = nextRelease(st);
+  if (!n) return "Neue Fahrstunden werden in Kürze freigegeben – schau bald wieder rein.";
+  return `Neue Fahrstunden gibt es jeden ${WEEKDAY_FULL[st.release_weekday - 1]} ab ${String(st.release_time).slice(0, 5)} Uhr – nächste Freigabe: ${fmtDay(n.toISOString())}, ${fmtTime(n.toISOString())} Uhr.`;
+}
+function releaseSettings() {
+  const day = el("select", {}, el("option", { value: "" }, "– kein fester Tag –"), WEEKDAY_FULL.map((n, i) => el("option", { value: String(i + 1) }, n)));
+  day.value = state.settings.release_weekday ? String(state.settings.release_weekday) : "";
+  const time = el("input", { type: "time", step: 300, value: state.settings.release_time ? String(state.settings.release_time).slice(0, 5) : "19:00", style: "max-width:130px" });
+  const preview = el("p", { class: "small", style: "margin:6px 0 0" });
+  const paint = () => (preview.textContent = "So sehen es deine Schüler/innen: " + releaseText({ release_weekday: +day.value || null, release_time: time.value || null }));
+  day.addEventListener("change", paint); time.addEventListener("input", paint); paint();
+  const save = el("button", { class: "btn small" }, "Speichern");
+  save.onclick = () => busy(save, async () => {
+    const patch = { release_weekday: +day.value || null, release_time: day.value ? time.value || null : null };
+    const { error } = await sb.from("settings").update(patch).eq("teacher_id", state.profile.id);
+    if (error) throw new Error(/release_/.test(error.message || "") ? "Dafür muss erst das neue SQL in Supabase laufen." : error.message);
+    Object.assign(state.settings, patch);
+    toast("Freigabe-Termin gespeichert.");
+  });
+  return el("div", {},
+    el("h3", { style: "margin-top:18px" }, "🗓 Wann gibst du neue Fahrstunden frei?"),
+    el("p", { class: "muted small" }, "Steht in einer Woche noch nichts, sehen deine Schüler/innen diesen Hinweis. Gilt jede Woche, bis du es hier änderst."),
+    el("div", { class: "done-row", style: "gap:8px;flex-wrap:wrap" }, day, el("span", {}, "ab"), time, el("span", {}, "Uhr"), save),
+    preview);
+}
+
 /* ---------------- Schüler: Kalender ---------------- */
 
 async function studentCalendar() {
   const vr = viewRange(), from = vr.from, to = addDays(vr.from, vr.days);
-  const [{ data, error }, own, myExams] = await Promise.all([
+  const [{ data, error }, own, myExams, dayCounts] = await Promise.all([
     sb.rpc("get_calendar", { p_from: from.toISOString(), p_to: to.toISOString() }),
     sb.from("bookings").select("id,slot_id,status,actual_minutes,meeting_point,late_student,late_teacher,late_student_seen,late_teacher_seen,slots(starts_at,duration_min,meeting_point)").eq("student_id", state.profile.id).eq("status", "confirmed"),
     sb.from("exams").select("id,kind,exam_at,duration_min,result,note,meeting_point").eq("student_id", state.profile.id).order("exam_at"),
+    sb.rpc("calendar_day_counts", { p_from: from.toISOString(), p_to: to.toISOString() }),
   ]);
   const exams = myExams.data || [];
+  const counts = dayCounts && !dayCounts.error ? dayCounts.data || [] : null;   // null = SQL noch nicht da → keine Hinweise
   await loadTimeOff();
   const today = dateInput(new Date()), soon = dateInput(addDays(new Date(), 21));
   const nextOff = (state.timeOff || []).find((t) => t.to_day >= today && t.from_day <= soon);
@@ -6629,6 +6671,18 @@ async function studentCalendar() {
   const horizon = ahead ? addDays(dayStart(new Date()), ahead + 1).getTime() : Infinity;
   const slots = data.filter((s) => s.mine || (new Date(s.starts_at).getTime() > now && (s.status !== "free" || new Date(s.starts_at).getTime() < horizon)));
 
+  // Tage, an denen es Termine gab, die aber alle schon vergeben sind → Hinweis statt leerem Tag
+  // (die eigenen Fahrstunden zählen dabei nicht mit)
+  const fullDays = (counts || []).map((c) => {
+    const key = String(c.day).slice(0, 10);
+    const mineN = slots.filter((s) => s.mine && dateInput(s.starts_at) === key && ["confirmed", "offered"].includes(s.status)).length;
+    return { key, others: c.total - mineN, takenOthers: c.taken - mineN };
+  }).filter((c) => c.others > 0 && c.takenOthers >= c.others
+    && !slots.some((s) => !s.mine && dateInput(s.starts_at) === c.key))
+    .map((c) => ({ at: fromInputs(c.key, "00:01").toISOString(),
+      node: el("div", { class: "slot full-day" }, slotHead("Ausgebucht", ""), c.others === 1 ? "Der Termin an diesem Tag ist schon vergeben." : `Alle ${c.others} Termine an diesem Tag sind schon vergeben.`) }));
+  // Diese Woche noch gar nichts freigegeben (nur für kommende Tage)?
+  const weekEmpty = counts && to.getTime() > now && !counts.some((c) => c.total > 0) && !slots.some((s) => !s.mine && new Date(s.starts_at).getTime() > now);
   const grid = weekGrid(slots, (s) => {
     const past = new Date(s.starts_at).getTime() < now;
     const cls = s.mine && past ? "past" : s.status;
@@ -6655,7 +6709,7 @@ async function studentCalendar() {
       ? (own.data || []).find((b) => b.slot_id === s.slot_id && b.actual_minutes === null && b.slots) : null;
     return ownB ? el("div", { class: "slot-with-cancel" }, slotBtn,
       el("button", { class: "btn small cancel-strong", onclick: () => openStudentCancel(ownB) }, "✗ Fahrstunde absagen")) : slotBtn;
-  }, null, offExtras(null).concat(examExtras));
+  }, null, offExtras(null).concat(examExtras, fullDays));
 
   // Zugang läuft bald ab bzw. ist abgelaufen (Schonfrist) → Hinweis an den Schüler
   const left = daysLeft(state.profile.valid_until);
@@ -6690,8 +6744,9 @@ async function studentCalendar() {
         feat("late") && lateWindow(nextOwn.slots.starts_at, nextOwn.slots.duration_min) ? el("button", { class: "btn small", onclick: () => openLate(nextOwn, nextOwn.slots.starts_at, "student") }, nextOwn.late_student ? `⏰ Gemeldet: +${nextOwn.late_student} Min.` : "⏰ Ich komme später") : null,
         new Date(nextOwn.slots.starts_at).getTime() > Date.now() ? el("button", { class: "btn small cancel-strong", onclick: () => openStudentCancel(nextOwn) }, "✗ Fahrstunde absagen") : null)) : null,
     weekBar(),
+    weekEmpty ? el("div", { class: "notice release-note", style: "margin:8px 0 12px" }, el("b", {}, "📅 Für diese Woche sind noch keine Fahrstunden freigegeben. "), releaseText()) : null,
     grid,
-    slots.length === 0 ? el("p", { class: "muted", style: "margin-top:12px" }, "In dieser Woche gibt es keine freien Termine. Schau in der nächsten Woche (›) nach.") : null,
+    slots.length === 0 && !weekEmpty ? el("p", { class: "muted", style: "margin-top:12px" }, fullDays.length ? "Alle freigegebenen Termine dieser Woche sind schon vergeben. " + releaseText() : "In dieser Woche gibt es keine freien Termine. Schau in der nächsten Woche (›) nach.") : null,
     feat("waitlist") && !state.readonly ? await waitlistCard() : null,
   );
 }
