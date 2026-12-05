@@ -2306,7 +2306,7 @@ async function updateRequestCount(tabbar) {
   badge("students", pend.count);
   // Erinnerung: Sicherung älter als 30 Tage
   const st = tabbar.querySelector('[data-tab="more"]');
-  if (st && backupOverdue() && !(await cloudRecent())) st.append(el("span", { class: "count", title: "Datensicherung fällig" }, "!"));
+  if (st && isOwner() && backupOverdue() && !(await cloudRecent())) st.append(el("span", { class: "count", title: "Datensicherung fällig" }, "!"));
 }
 
 function openCopyWeek(slots) {
@@ -6334,10 +6334,18 @@ function cloudBackupCard() {
   fill();
   return el("div", { class: "card" },
     el("h3", {}, "☁️ Automatische Sicherung"),
-    el("p", { class: "muted small" }, "Alle deine Daten werden automatisch gesichert – ohne dass du etwas tun musst. Nur du siehst deine Sicherungen. Aufgehoben werden: nach Änderungen (abhaken, bestätigen, eintragen …) eine Sicherung pro Stunde für 48 Stunden · jede Nacht für 14 Tage · jede Sonntagnacht für 8 Wochen · die Nacht zum 1. des Monats für 12 Monate · „Jetzt sichern“ für 30 Tage. Zusätzlich wird jede Nacht eine Kopie außerhalb von Supabase in deinem privaten GitHub-Speicher abgelegt."),
+    el("p", { class: "muted small" }, "Alle deine Daten werden automatisch gesichert – ohne dass du etwas tun musst. Nur du siehst deine Sicherungen. Aufgehoben werden: nach Änderungen (abhaken, bestätigen, eintragen …) eine Sicherung pro Stunde für 48 Stunden · jede Nacht für 14 Tage · jede Sonntagnacht für 8 Wochen · die Nacht zum 1. des Monats für 12 Monate · „Jetzt sichern“ für 30 Tage." + (isOwner() ? " Zusätzlich wird jede Nacht eine Kopie außerhalb von Supabase in deinem privaten GitHub-Speicher abgelegt." : "")),
     el("div", { class: "actions", style: "margin:0 0 8px" }, now), list);
 }
 
+// Kurz und verständlich: Was tun bei neuem Handy, Neuinstallation oder versehentlich Gelöschtem?
+function backupHelpCard() {
+  return el("div", { class: "card backup-help" },
+    el("h3", {}, "🛟 Daten sichern und wiederherstellen"),
+    el("p", {}, el("b", {}, "📱 Neues Handy oder App neu installiert? "), "Deine Daten sind nicht weg – sie liegen sicher auf dem Server. Einfach die App öffnen und mit deiner E-Mail und deinem Passwort anmelden: Alles ist wieder da."),
+    el("p", {}, el("b", {}, "🗑️ Etwas versehentlich gelöscht oder geändert? "), "Unten bei „☁️ Automatische Sicherung“ einen Stand von vorher auswählen und auf „↩️ Wiederherstellen“ tippen."),
+    el("p", { class: "small muted", style: "margin:0" }, "Zusätzlich kannst du jederzeit auf Knopfdruck eine Sicherung als Datei auf dein Gerät laden („💾 Komplette Sicherung herunterladen“) und später mit „📂 Sicherung wiederherstellen …“ wieder einspielen."));
+}
 function backupCard() {
   const last = lastBackup();
   const btn = el("button", { class: "btn" }, "💾 Komplette Sicherung herunterladen");
@@ -6354,9 +6362,10 @@ function backupCard() {
   return el("div", { class: "card" },
     el("h3", {}, "💾 Sicherung als Datei"),
     el("p", { class: "notice small", style: "margin:0 0 10px" }, "🧹 Automatisch aufgeräumt: Termine, Fahrstunden, Prüfungen und Urlaubstage, die älter als 15 Monate sind, werden gelöscht – ebenso Schülerkonten ohne Fahrstunde in den letzten 15 Monaten. Wer etwas länger aufheben möchte: vorher eine Sicherung herunterladen."),
-    backupOverdue() ? el("div", { class: "notice danger" }, last
-      ? `Deine letzte Sicherung auf diesem Gerät ist vom ${new Date(last).toLocaleDateString("de-DE")} – mehr als 30 Tage her. Bitte neu sichern.`
-      : "Auf diesem Gerät wurde noch keine Sicherung gemacht.") :
+    // Haupt-Admin: deutliche Mahnung; Kollegen: nur ein neutraler Hinweis (Sichern ist freiwillig)
+    backupOverdue() ? el("div", { class: isOwner() ? "notice danger" : "notice" }, last
+      ? `Deine letzte Datei-Sicherung auf diesem Gerät ist vom ${new Date(last).toLocaleDateString("de-DE")}.` + (isOwner() ? " Mehr als 30 Tage her – bitte neu sichern." : "")
+      : isOwner() ? "Auf diesem Gerät wurde noch keine Sicherung gemacht." : "Auf diesem Gerät wurde noch keine Datei-Sicherung gemacht – bei Bedarf einfach unten auf „💾 Komplette Sicherung herunterladen“ tippen.") :
       el("p", { class: "small" }, `✓ Letzte Sicherung auf diesem Gerät: ${new Date(last).toLocaleDateString("de-DE")}`),
     el("p", { class: "muted small" },
       "Die Sicherung enthält alle deine Daten: Schüler, Termine, Buchungen, Fahrzeiten, Notizen, Ausbildungsstand und Einstellungen. ",
@@ -6594,7 +6603,7 @@ function adminSettings() {
     group("🔗", "Link für Schüler/innen", "zum Weitergeben",
       el("p", { class: "muted small" }, "Ein Link für alle. Bei der Registrierung wählen Schüler/innen ihren Fahrlehrer aus. Den Link findest du auch oben über 🔗."),
       linkBox(studentLink(), `Hallo! Hier kannst du dich für Fahrstunden anmelden. Wähle bei der Registrierung „${state.settings.display_name || "deinen Fahrlehrer"}“ als Fahrlehrer aus:`)),
-    group("☁️", "Sicherung", "automatisch jede Nacht", cloudBackupCard(), backupCard()),
+    group("☁️", "Sicherung", "automatisch jede Nacht", backupHelpCard(), cloudBackupCard(), backupCard()),
     group("📱", "App & Darstellung", "Startseite, Hintergrund, Installieren", todayCard(), backgroundCard(), installCard()),
     group("🔒", "Passwort", "", passwordCard()),
   );
