@@ -6680,7 +6680,18 @@ async function studentCalendar() {
   }).filter((c) => c.others > 0 && c.takenOthers >= c.others
     && !slots.some((s) => !s.mine && dateInput(s.starts_at) === c.key))
     .map((c) => ({ at: fromInputs(c.key, "00:01").toISOString(),
-      node: el("div", { class: "slot full-day" }, slotHead("Ausgebucht", ""), c.others === 1 ? "Der Termin an diesem Tag ist schon vergeben." : `Alle ${c.others} Termine an diesem Tag sind schon vergeben.`) }));
+      node: el("div", { class: "slot full-day", role: "note" }, el("div", { class: "fd-title" }, "🚫 Ausgebucht"),
+        el("div", { class: "fd-text" }, c.others === 1 ? "Der Termin an diesem Tag ist schon vergeben." : `Alle ${c.others} Termine an diesem Tag sind schon vergeben.`)) }));
+  // Kommende Arbeitstage ganz ohne freigegebene Termine (nicht gesperrt) → „Noch keine Fahrstunden freigegeben“
+  const notReleased = [];
+  if (counts) for (let d = new Date(Math.max(from.getTime(), dayStart(new Date()).getTime())); d < to; d = addDays(d, 1)) {
+    const key = dateInput(d);
+    if (!isWorkday(d) || offOn(d)) continue;
+    if (counts.some((c) => String(c.day).slice(0, 10) === key && c.total > 0) || slots.some((s) => dateInput(s.starts_at) === key)) continue;
+    notReleased.push({ at: fromInputs(key, "00:02").toISOString(),
+      node: el("div", { class: "slot not-released", role: "note" }, el("div", { class: "fd-title" }, "📅 Noch nicht freigegeben"),
+        el("div", { class: "fd-text" }, state.settings.release_weekday ? `Nächste Freigabe: ${fmtDay(nextRelease().toISOString())}, ${fmtTime(nextRelease().toISOString())} Uhr` : "Fahrstunden kommen in Kürze")) });
+  }
   // Diese Woche noch gar nichts freigegeben (nur für kommende Tage)?
   const weekEmpty = counts && to.getTime() > now && !counts.some((c) => c.total > 0) && !slots.some((s) => !s.mine && new Date(s.starts_at).getTime() > now);
   const grid = weekGrid(slots, (s) => {
@@ -6709,7 +6720,7 @@ async function studentCalendar() {
       ? (own.data || []).find((b) => b.slot_id === s.slot_id && b.actual_minutes === null && b.slots) : null;
     return ownB ? el("div", { class: "slot-with-cancel" }, slotBtn,
       el("button", { class: "btn small cancel-strong", onclick: () => openStudentCancel(ownB) }, "✗ Fahrstunde absagen")) : slotBtn;
-  }, null, offExtras(null).concat(examExtras, fullDays));
+  }, null, offExtras(null).concat(examExtras, fullDays, notReleased));
 
   // Zugang läuft bald ab bzw. ist abgelaufen (Schonfrist) → Hinweis an den Schüler
   const left = daysLeft(state.profile.valid_until);
@@ -6744,9 +6755,11 @@ async function studentCalendar() {
         feat("late") && lateWindow(nextOwn.slots.starts_at, nextOwn.slots.duration_min) ? el("button", { class: "btn small", onclick: () => openLate(nextOwn, nextOwn.slots.starts_at, "student") }, nextOwn.late_student ? `⏰ Gemeldet: +${nextOwn.late_student} Min.` : "⏰ Ich komme später") : null,
         new Date(nextOwn.slots.starts_at).getTime() > Date.now() ? el("button", { class: "btn small cancel-strong", onclick: () => openStudentCancel(nextOwn) }, "✗ Fahrstunde absagen") : null)) : null,
     weekBar(),
-    weekEmpty ? el("div", { class: "notice release-note", style: "margin:8px 0 12px" }, el("b", {}, "📅 Für diese Woche sind noch keine Fahrstunden freigegeben. "), releaseText()) : null,
+    weekEmpty ? el("div", { class: "release-banner", role: "status" }, el("div", { class: "rb-title" }, "📅 Für diese Woche sind noch keine Fahrstunden freigegeben"), el("div", { class: "rb-text" }, releaseText())) : null,
+    !weekEmpty && fullDays.length && !slots.some((s) => !s.mine && s.status === "free" && new Date(s.starts_at).getTime() > now)
+      ? el("div", { class: "release-banner full", role: "status" }, el("div", { class: "rb-title" }, "🚫 Alle freigegebenen Termine dieser Woche sind vergeben"), el("div", { class: "rb-text" }, releaseText())) : null,
     grid,
-    slots.length === 0 && !weekEmpty ? el("p", { class: "muted", style: "margin-top:12px" }, fullDays.length ? "Alle freigegebenen Termine dieser Woche sind schon vergeben. " + releaseText() : "In dieser Woche gibt es keine freien Termine. Schau in der nächsten Woche (›) nach.") : null,
+    slots.length === 0 && !weekEmpty && !fullDays.length ? el("p", { class: "muted", style: "margin-top:12px" }, "In dieser Woche gibt es keine freien Termine. Schau in der nächsten Woche (›) nach.") : null,
     feat("waitlist") && !state.readonly ? await waitlistCard() : null,
   );
 }
