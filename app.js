@@ -447,6 +447,7 @@ const pad = (n) => String(n).padStart(2, "0");
 
 const fmtTime = (d) => new Date(d).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
 const fmtDay = (d) => new Date(d).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" });
+const fmtShort = (d) => new Date(d).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
 const fmtDate = (d) => new Date(d).toLocaleDateString("de-DE", { weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" });
 const fmtRange = (start, min) => `${fmtTime(start)} – ${fmtTime(addMin(start, min))}`;
 const dateInput = (d) => { d = new Date(d); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -5410,13 +5411,15 @@ async function adminStudents() {
   const [p, b, ex, own] = await Promise.all([
     myProfiles().select(STUDENT_FIELDS).order("last_name"),
     sb.from("bookings").select("student_id,status,actual_minutes,late_cancel,lesson_type,lesson_topics,slots(starts_at,duration_min)"),
-    sb.from("exams").select("student_id").eq("kind", "praxis").eq("result", "passed"),
+    sb.from("exams").select("student_id,exam_at").eq("kind", "praxis").eq("result", "passed"),
     sb.from("own_entries").select("id,kind,lesson_type,student_name,starts_at,duration_min,done,note,no_pay,booked_on,exam_result,archived_at").eq("teacher_id", state.profile.id).order("starts_at"),
   ]);
   if (p.error) throw p.error;
   const ownCard = ownStudentsCard(own.data || []);
-  const passedIds = new Set((ex.data || []).map((x) => x.student_id));
-  p.data.forEach((x) => (x.passed = passedIds.has(x.id)));
+  // Bestanden + Datum der (letzten) bestandenen Praxisprüfung – fürs Archiv
+  const passedAt = new Map();
+  for (const x of ex.data || []) if (!passedAt.has(x.student_id) || x.exam_at > passedAt.get(x.student_id)) passedAt.set(x.student_id, x.exam_at);
+  p.data.forEach((x) => { x.passed = passedAt.has(x.id); x.passed_at = passedAt.get(x.id) || null; });
   if (b.error) throw b.error;
 
   const stats = {};
@@ -5520,8 +5523,9 @@ function lastLessonBox(rows) {
 // Suchfeld über ALLE Schüler (aktiv, bestanden, abgelaufen, deaktiviert, ohne App) – nur hier auf der Schülerseite
 function studentStatus(st) {
   if (st.status === "pending") return ["requested", "neu"];
-  if (st.status === "blocked") return st.finished_at ? ["confirmed", "🎓 abgeschlossen"] : ["rejected", "🔒 deaktiviert"];
-  if (st.passed) return ["confirmed", "🎉 bestanden"];
+  const passedTxt = st.passed_at ? `🎉 bestanden am ${fmtShort(st.passed_at)}` : "🎉 bestanden";
+  if (st.status === "blocked") return st.finished_at ? (st.passed ? ["confirmed", passedTxt] : ["confirmed", `🎓 abgeschlossen am ${fmtShort(st.finished_at)}`]) : ["rejected", "🔒 deaktiviert"];
+  if (st.passed) return ["confirmed", passedTxt];
   if (st.valid_until && daysLeft(st.valid_until) < -GRACE_DAYS) return ["rejected", "abgelaufen"];
   return ["offered", "aktiv"];
 }
@@ -5667,9 +5671,9 @@ function ownStudentsCard(entries) {
     el("summary", {}, `📦 Archiv (${archive.length})`),
     el("p", { class: "muted small" }, "Wird 1 Jahr nach dem Archivieren automatisch gelöscht. Antippen zum Ansehen oder Zurückholen."),
     archive.map((pp) => { const at = pp.list.reduce((m, x) => (x.archived_at > m ? x.archived_at : m), "");
-      const ex = pp.list.filter((x) => x.kind === "exam");
+      const won = pp.list.filter((x) => x.kind === "exam" && x.exam_result === "passed").pop();
       return el("div", { class: "list-item clickable", onclick: () => open(pp) }, el("div", { class: "head" }, el("b", {}, pp.name),
-        el("span", { class: "small muted" }, (ex.some((x) => x.exam_result === "passed") ? "🎉 bestanden · " : "") + `gelöscht am ${fmtDayStr(dateInput(addDays(new Date(at), 365)))}`))); })) : null;
+        el("span", { class: "small muted" }, (won ? `🎉 bestanden am ${fmtShort(won.starts_at)} · ` : "") + `gelöscht am ${fmtDayStr(dateInput(addDays(new Date(at), 365)))}`))); })) : null;
   return el("div", { class: "card" },
     el("h2", {}, "Schüler/innen ohne App"),
     people.length ? null : el("p", { class: "muted small" }, "Keine aktiven Schüler/innen ohne App."),
@@ -5681,7 +5685,8 @@ function ownStudentsCard(entries) {
         return el("tr", { class: "clickable", onclick: () => open(pp) },
           el("td", {}, pp.name), el("td", { class: "num" }, done.length), el("td", { class: "num" }, fmtMinutes(done.reduce((n, x) => n + x.duration_min, 0))), el("td", { class: "num" }, planned),
           el("td", {}, (() => { const ex = pp.list.filter((x) => x.kind === "exam"); const last = ex[ex.length - 1];
-            return !last ? "–" : ex.some((x) => x.exam_result === "passed") ? "🎉 bestanden" : ownExamRes(last) || (new Date(last.starts_at).getTime() > now ? `📅 ${fmtDay(last.starts_at)}` : "offen"); })()));
+            const won = ex.filter((x) => x.exam_result === "passed").pop();
+            return !last ? "–" : won ? `🎉 bestanden am ${fmtShort(won.starts_at)}` : ownExamRes(last) || (new Date(last.starts_at).getTime() > now ? `📅 ${fmtDay(last.starts_at)}` : "offen"); })()));
       })))),
     el("p", { class: "muted small" }, "Namen antippen für alle Termine. Beim Anlegen unter „👤 Ohne App“ werden die Namen beim Tippen vorgeschlagen."),
     archiveBox);
