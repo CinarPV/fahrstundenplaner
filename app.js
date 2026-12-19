@@ -2938,7 +2938,7 @@ function dayOverview(daySlots, day, { withOff = true, onClick = null } = {}) {
   const total = daySlots.length - n.held, taken = n.confirmed + n.done;
   const chip = (cls, text) => el("span", { class: "ov-chip " + cls }, text);
   const chips = [off ? chip("off", offLabel(off)) : null];
-  if (n.held) chips.push(chip("held", `🕒 ${n.held} noch nicht freigegeben`));
+  if (n.held) chips.push(chip("held", `🕒 ${n.held} geplant`));
   if (total && taken === total) chips.push(chip("full", `✅ Voll belegt · ${taken} von ${total} ${n.done === total ? "gefahren" : "bestätigt"}`));
   else if (total) chips.push(
     chip("all", `${total} freigegeben`),
@@ -3312,7 +3312,7 @@ async function adminCalendar() {
     if (!b && notHeld && (past || notHeld.late_cancel)) label = `${NOT_HELD_ICON[notHeld.status]} ${fullName(notHeld.profiles)} – ${STATUS_TEXT[notHeld.status]}`
       + (notHeld.late_cancel ? " · Fehlstunde" : "") + (past ? "" : " · wieder frei");
     if (!b && notHeld && past) tag = "nicht stattgefunden"; // angesetzt, aber abgesagt/krank – Grund steht im Text
-    if (!b && !past && relPending(s)) { cls = "free held"; tag = "🕒"; label = (label ? label + " · " : "") + "🕒 " + relShort(s); }
+    if (!b && !past && relPending(s)) { cls = "free held"; tag = "geplant"; label = (label ? label + " · " : "") + "🕒 " + relShort(s); }
     const waiting = (s.bookings || []).filter((x) => x.status === "queued").length;
     if (b && b.status === "requested") { cls = "requested"; tag = b.over_limit ? "⚠️ Ausnahme" : "angefragt"; label = (waiting ? "① " : "") + fullName(b.profiles) + glasses(b.profiles) + (b.wish_start ? ` · ⏰ Wunsch ${fmtTime(b.wish_start)}` : "") + (waiting ? ` · +${waiting} weitere` : ""); }
     if (b && b.status === "offered") { cls = "offered"; tag = "angeboten"; label = fullName(b.profiles) + " – wartet auf Zusage"; }
@@ -3511,7 +3511,7 @@ const weekdayIndex = (d) => (new Date(d).getDay() + 6) % 7; // Montag = 0
 const HOLD_AT = "9999-12-31T00:00:00Z";
 const relHeld = (s) => !!(s && s.release_at && new Date(s.release_at).getUTCFullYear() >= 9999);
 const relPending = (s) => !!(s && s.release_at && new Date(s.release_at).getTime() > Date.now());
-const relShort = (s) => (relHeld(s) ? "nicht freigegeben" : `Freigabe ${fmtDay(s.release_at)} ${fmtTime(s.release_at)}`);
+const relShort = (s) => (relHeld(s) ? "Geplant · noch nicht freigegeben" : `Geplant · Freigabe ${fmtDay(s.release_at)} ${fmtTime(s.release_at)}`);
 // Fragt: ⚡ direkt · 🕒 zu einem Zeitpunkt · 💾 nur speichern → "now" | Date | "hold" | null (abgebrochen)
 function pickRelease({ title = "Wie freigeben?", intro = "", allowNow = true, allowHold = true, nowText = "⚡ Direkt freigeben" } = {}) {
   return new Promise((resolve) => {
@@ -3581,7 +3581,7 @@ async function releaseCard() {
     if (await setRelease(ids, r)) render();
   });
   return el("div", { class: "card release-card" },
-    el("div", { class: "rc-head" }, el("b", {}, `🕒 Noch nicht freigegeben: ${ids.length} Termin${ids.length === 1 ? "" : "e"}`),
+    el("div", { class: "rc-head" }, el("b", {}, `🕒 Geplant – noch nicht freigegeben: ${ids.length} Termin${ids.length === 1 ? "" : "e"}`),
       el("span", { class: "small muted" }, "Nur du siehst sie – antippen zum Ändern oder einzeln Freigeben")),
     keys.map((k) => {
       const g = groups.get(k);
@@ -4671,7 +4671,7 @@ async function openAdminSlot(slotId) {
         await saveTime();
         if (await setRelease([slot.id], r)) { closeModal(); render(); }
       });
-      parts.push(el("div", { class: "notice rel-notice" }, el("b", {}, "🕒 " + (relHeld(slot) ? "Noch nicht freigegeben" : `Wird am ${fmtDay(slot.release_at)} um ${fmtTime(slot.release_at)} Uhr freigegeben`)),
+      parts.push(el("div", { class: "notice rel-notice" }, el("b", {}, "🕒 Geplant – " + (relHeld(slot) ? "noch nicht freigegeben" : `wird am ${fmtDay(slot.release_at)} um ${fmtTime(slot.release_at)} Uhr freigegeben`)),
         el("div", { class: "small" }, "Bis dahin sieht ihn nur du – Zeit, Dauer und Treffpunkt kannst du noch ändern."),
         el("div", { class: "actions", style: "margin:6px 0 0" }, relNow, relAt)));
     }
