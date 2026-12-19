@@ -700,6 +700,7 @@ const FEATURES = [
     ["wa_smart", "💬 WhatsApp-Fenster nur, wenn keine Mitteilung ankommt", "hat der/die Schüler/in Mitteilungen an, kommt nach dem Speichern nur eine kurze Meldung mit „💬 WhatsApp“-Knopf statt eines Fensters"],
     ["reply_chips", "💬 Antwort-Bausteine", "antippbare Texte beim Hinweis an Schüler/innen"],
     ["auto_backup", "☁️ Nach jeder Änderung automatisch sichern", "Daten und Einstellungen werden ca. 30 Sek. nach dem Abhaken, Bestätigen, Eintragen usw. in der Cloud gesichert"],
+    ["holidays", "🎉 Feiertage automatisch frei", "gesetzliche Feiertage deines Bundeslands stehen im Kalender, „Wiederholen“ überspringt sie und Schüler/innen sehen „Feiertag“. Termine an einem Feiertag kannst du trotzdem anlegen (die App fragt kurz nach)"],
     ["release_plan", "🕒 Freigabe planen", "beim „Termine freigeben“ fragen: ⚡ direkt freigeben, 🕒 zu einem Zeitpunkt (z. B. Freitag 19 Uhr) oder 💾 erst nur speichern. Bis zur Freigabe siehst nur du die Termine (🕒) und kannst sie noch ändern – freigegeben wird, was dann im Kalender steht"],
     ["undo", "↩️ „Rückgängig“ nach dem Löschen", "ein paar Sekunden lang (eigene Einträge, Theorie, Privates, freie Termine)"],
     ["moved", "📅 Fahrstunde auf einen anderen Tag legen (Fahrschulsystem)", "z. B. gefahren am 14.01., eingetragen am 10.01. – steht dann am 10.01., lila mit „ursprünglich gefahren 14.01.“", false],
@@ -1390,7 +1391,7 @@ async function loadUserAndRender() {
   render();
   if (isAdmin() && state.profile.status === "active") cleanupOldData();
   if (maybeShowTransfer()) return;
-  setTimeout(() => { if (!maybeAskGender() && !maybeAskInstall()) maybeAskPush(); }, 3600);  // nach dem Startbildschirm: erst Installieren, dann Mitteilungen
+  setTimeout(() => { if (!maybeAskGender() && !maybeAskState() && !maybeAskInstall()) maybeAskPush(); }, 3600);  // nach dem Startbildschirm: erst Installieren, dann Mitteilungen
 }
 
 // Schüler/in wurde an eine/n andere/n Fahrlehrer/in übergeben → deutlich zeigen und bestätigen lassen
@@ -2830,6 +2831,51 @@ async function avoidOverlapOne(start, durCtl, ignoreSlot, dateIn, timeIn) {
   return at;
 }
 const offOn = (day) => { const d = dateInput(day); return (state.timeOff || []).find((t) => d >= t.from_day && d <= t.to_day); };
+// 🎉 Gesetzliche Feiertage je Bundesland – selbst berechnet (kein Internet nötig, gilt für jedes Jahr)
+const BUNDESLAENDER = [["BW", "Baden-Württemberg"], ["BY", "Bayern"], ["BE", "Berlin"], ["BB", "Brandenburg"], ["HB", "Bremen"], ["HH", "Hamburg"],
+  ["HE", "Hessen"], ["MV", "Mecklenburg-Vorpommern"], ["NI", "Niedersachsen"], ["NW", "Nordrhein-Westfalen"], ["RP", "Rheinland-Pfalz"],
+  ["SL", "Saarland"], ["SN", "Sachsen"], ["ST", "Sachsen-Anhalt"], ["SH", "Schleswig-Holstein"], ["TH", "Thüringen"]];
+const stateName = (c) => (BUNDESLAENDER.find((x) => x[0] === c) || [, ""])[1];
+const holidayCache = {};
+function holidaysOf(year, st, extra) {
+  const ck = `${year}|${st || ""}|${extra ? 1 : 0}`;
+  if (holidayCache[ck]) return holidayCache[ck];
+  // Ostersonntag (anonymer gregorianischer Algorithmus)
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25),
+    g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4,
+    l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451), n = h + l - 7 * m + 114;
+  const easter = new Date(year, Math.floor(n / 31) - 1, (n % 31) + 1);
+  const E = (x) => dateInput(addDays(easter, x)), F = (mm, dd) => dateInput(new Date(year, mm - 1, dd));
+  const only = (...list) => list.includes(st);
+  const bb = new Date(year, 10, 22); while (bb.getDay() !== 3) bb.setDate(bb.getDate() - 1);   // Buß- und Bettag: Mittwoch vor dem 23.11.
+  const list = [
+    [F(1, 1), "Neujahr"], only("BW", "BY", "ST") && [F(1, 6), "Heilige Drei Könige"], only("BE", "MV") && [F(3, 8), "Frauentag"],
+    [E(-2), "Karfreitag"], [E(0), "Ostersonntag"], [E(1), "Ostermontag"], [F(5, 1), "Tag der Arbeit"], [E(39), "Christi Himmelfahrt"],
+    [E(49), "Pfingstsonntag"], [E(50), "Pfingstmontag"], only("BW", "BY", "HE", "NW", "RP", "SL") && [E(60), "Fronleichnam"],
+    only("SL") && [F(8, 15), "Mariä Himmelfahrt"], only("TH") && [F(9, 20), "Weltkindertag"], [F(10, 3), "Tag der Deutschen Einheit"],
+    only("BB", "HB", "HH", "MV", "NI", "SN", "ST", "SH", "TH") && [F(10, 31), "Reformationstag"],
+    only("BW", "BY", "NW", "RP", "SL") && [F(11, 1), "Allerheiligen"], only("SN") && [dateInput(bb), "Buß- und Bettag"],
+    extra && [F(12, 24), "Heiligabend"], [F(12, 25), "1. Weihnachtstag"], [F(12, 26), "2. Weihnachtstag"], extra && [F(12, 31), "Silvester"],
+  ].filter(Boolean);
+  return (holidayCache[ck] = Object.fromEntries(list));
+}
+// Name des Feiertags an diesem Tag (oder null) – nach dem Bundesland des Fahrlehrers
+const holidayOn = (day) => {
+  if (!feat("holidays") || !state.settings) return null;
+  const d = new Date(day);
+  return holidaysOf(d.getFullYear(), state.settings.holiday_state, state.settings.holiday_extra)[dateInput(d)] || null;
+};
+// Schüler-Kalender: Feiertage ohne freigegebene Termine → „🎉 Feiertag“
+function holidayExtras(hasSlots) {
+  const list = [], r = viewRange();
+  for (let i = 0; i < r.days; i++) {
+    const day = addDays(r.from, i), name = holidayOn(day);
+    if (!name || offOn(day) || hasSlots(dateInput(day))) continue;
+    list.push({ at: new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, 0).toISOString(),
+      node: el("div", { class: "slot holiday", role: "note" }, el("div", { class: "fd-title" }, "🎉 " + name), el("div", { class: "fd-text" }, "Feiertag – keine Fahrstunden")) });
+  }
+  return list;
+}
 const fmtDayStr = (s) => new Date(s + "T12:00:00").toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
 const offRange = (t) => (t.from_day === t.to_day ? fmtDayStr(t.from_day) : `${fmtDayStr(t.from_day)} – ${fmtDayStr(t.to_day)}`);
 // Kalender-Einträge „Urlaub“ für jeden gesperrten Tag der angezeigten Woche
@@ -2937,7 +2983,8 @@ function dayOverview(daySlots, day, { withOff = true, onClick = null } = {}) {
   }
   const total = daySlots.length - n.held, taken = n.confirmed + n.done;
   const chip = (cls, text) => el("span", { class: "ov-chip " + cls }, text);
-  const chips = [off ? chip("off", offLabel(off)) : null];
+  const hol = !off && !offOn(day) ? holidayOn(day) : null;
+  const chips = [off ? chip("off", offLabel(off)) : null, hol ? chip("hol", "🎉 " + hol) : null];
   if (n.held) chips.push(chip("held", `🕒 ${n.held} geplant`));
   if (total && taken === total) chips.push(chip("full", `✅ Voll belegt · ${taken} von ${total} ${n.done === total ? "gefahren" : "bestätigt"}`));
   else if (total) chips.push(
@@ -3747,11 +3794,11 @@ function newSlotForm(opts = {}) {
     const cells = WEEKDAYS.map((n) => el("span", { class: "mcal-wd" }, n));
     for (let i = 0; i < lead; i++) cells.push(el("span", {}));
     for (let d = 1; d <= nDays; d++) {
-      const day = new Date(y, mo, d), key = dateInput(day), on = picked.has(key), off = !!offOn(day);
+      const day = new Date(y, mo, d), key = dateInput(day), on = picked.has(key), off = !!offOn(day), hol = !off && holidayOn(day);
       cells.push(el("button", {
         type: "button", disabled: key < todayKey, "aria-pressed": String(on),
-        class: "mcal-day" + (on ? " on" : "") + (off ? " off" : "") + (key === todayKey ? " today" : ""),
-        title: off ? "Gesperrt (Urlaub/frei) – wird übersprungen" : "",
+        class: "mcal-day" + (on ? " on" : "") + (off ? " off" : "") + (hol ? " hol" : "") + (key === todayKey ? " today" : ""),
+        title: off ? "Gesperrt (Urlaub/frei) – wird übersprungen" : hol ? "🎉 " + hol + " (Feiertag)" : "",
         onclick: () => { on ? picked.delete(key) : picked.add(key); refresh(); },
       }, String(d)));
     }
@@ -3876,7 +3923,7 @@ function newSlotForm(opts = {}) {
     paintUsual();
   });
 
-  let skippedOff = 0, skippedBlocked = 0;
+  let skippedOff = 0, skippedBlocked = 0, skippedHol = 0;
   // Tage, an denen angelegt wird (einzeln, mehrere im Kalender oder Wiederholung); gesperrte Urlaubstage fallen weg
   function pickDays() {
     const out = [];
@@ -3896,13 +3943,14 @@ function newSlotForm(opts = {}) {
     for (let day = start; day <= end; day = addDays(day, 1)) {
       if (repeat.checked && !days.has(weekdayIndex(day))) continue;
       if (offOn(day)) { skippedOff++; continue; }  // Urlaub/frei: überspringen
+      if (repeat.checked && mode !== "own" && holidayOn(day)) { skippedHol++; continue; }  // 🎉 Feiertag: bei „Wiederholen“ überspringen
       out.push(day);
     }
     return out;
   }
   // Ergebnis je nach Art: Fahrstunden, Theorie oder eigene Einträge
   function build() {
-    skippedOff = 0; skippedBlocked = 0;
+    skippedOff = 0; skippedBlocked = 0; skippedHol = 0;
     const now = Date.now(), list = [];
     for (const day of pickDays()) {
       const key = dateInput(day);
@@ -3948,7 +3996,8 @@ function newSlotForm(opts = {}) {
     const list = build();
     const [n1, nn] = mode === "own" ? ["Eintrag", "Einträge"] : mode === "theory" ? ["Theoriestunde", "Theoriestunden"] : ["Termin", "Termine"];
     const skipTxt = [skippedOff ? `🏖️ ${skippedOff} gesperrte${skippedOff === 1 ? "r Tag" : " Tage"} übersprungen` : "",
-      skippedBlocked ? `⛔ ${skippedBlocked} wegen eigenem Eintrag übersprungen` : ""].filter(Boolean).join(" · ");
+      skippedBlocked ? `⛔ ${skippedBlocked} wegen eigenem Eintrag übersprungen` : "",
+      skippedHol ? `🎉 ${skippedHol} Feiertag${skippedHol === 1 ? "" : "e"} übersprungen` : ""].filter(Boolean).join(" · ");
     const nDays = new Set(list.map((x) => dateInput(x.starts_at))).size;
     preview.replaceChildren(list.length
       ? el("span", {}, el("b", {}, `${list.length} ${list.length === 1 ? n1 : nn}`),
@@ -4104,6 +4153,11 @@ function newSlotForm(opts = {}) {
       return;
     }
     let list = build();
+    // 🎉 Feiertag: normalerweise frei – kurz nachfragen, dann ganz normal anlegen
+    if (mode === "free" || mode === "assign" || mode === "lesson") {
+      const hol = [...new Set(list.map((x) => dateInput(x.starts_at)))].map((k) => [k, holidayOn(fromInputs(k, "12:00"))]).filter((x) => x[1]);
+      if (hol.length && !confirm(`🎉 ${hol.map(([k, nm]) => `${fmtDay(fromInputs(k, "12:00").toISOString())} ist ${nm}`).join(", ")} – ein Feiertag, an dem du normalerweise frei hast.\n\nTrotzdem Termine anlegen?`)) return;
+    }
     if (mode === "assign" && !student) { assignBox.scrollIntoView({ behavior: "smooth", block: "start" }); search.focus(); throw new Error("Bitte oben eine/n Schüler/in antippen"); }
     // 🕒 Freigabe planen: direkt · zu einem Zeitpunkt · nur speichern
     let rel = "now";
@@ -6104,6 +6158,7 @@ async function ownerTeachers() {
   updatePreview();
 
   const asSchool = el("input", { type: "checkbox" });
+  const holState = stateSelect((state.settings && state.settings.holiday_state) || "");   // 🎉 Bundesland für die Feiertage
   // Nutzungsdauer gleich beim Anlegen (später jederzeit über „⏳“ änderbar)
   const validFor = el("select", {}, [["12", "1 Jahr"], ["6", "6 Monate"], ["3", "3 Monate"], ["1", "1 Monat"], ["0", "♾️ Unbegrenzt"]].map(([v, t]) => el("option", { value: v }, t)));
   const btn = el("button", { class: "btn ok" }, "Fahrlehrer anlegen");
@@ -6123,6 +6178,7 @@ async function ownerTeachers() {
     if (!su.user || (su.user.identities && su.user.identities.length === 0)) throw new Error("Mit dieser E-Mail gibt es schon ein Konto.");
     const { error: e2 } = await sb.rpc("create_teacher", { p_id: su.user.id, p_slug: v.slug, p_first: v.first, p_last: v.last, p_school_admin: v.school });
     if (e2) throw e2;
+    if (holState.value) await sb.rpc("set_teacher_state", { p_id: su.user.id, p_state: holState.value });   // sonst fragt die App beim ersten Anmelden
     if (+validFor.value > 0) {
       const { error: e3 } = await sb.rpc("set_teacher_valid", { p_id: su.user.id, p_until: addMonths(dateInput(new Date()), +validFor.value) });
       if (e3) toast("Angelegt – die Nutzungsdauer bitte in der Liste über ⏳ eintragen.", true);
@@ -6181,6 +6237,7 @@ async function ownerTeachers() {
         el("div", {}, el("label", {}, "Kürzel (intern)"), slug)),
       linkPreview,
       el("label", {}, "⏳ Nutzungsdauer (später jederzeit änderbar)"), validFor,
+      el("label", {}, "🎉 Bundesland (für die Feiertage)"), holState,
       owner ? el("label", { class: "check", style: "margin-top:12px" }, asSchool,
         el("span", {}, el("b", {}, "Als Fahrschul-Admin anlegen"), " – für eine andere Fahrschule. Darf eigene Fahrlehrer anlegen, sperren und löschen, sieht aber nichts von dir oder anderen Fahrschulen.")) : null,
       el("div", { class: "actions" }, btn)),
@@ -6694,6 +6751,7 @@ function adminSettings() {
     group("📅", "Buchungsregeln", sum.rules,
       bookingWindowSettings(),
       releaseSettings(),
+      holidaySettings(),
       queueSettings(),
       el("h3", { style: "margin-top:18px" }, "Höchstzahl Fahrstunden pro Woche"),
       el("p", { class: "muted small" }, "So viele Termine darf ein/e Schüler/in pro Woche (Mo–So) anfragen bzw. haben, z. B. 1 oder 2. 0 = unbegrenzt. Will er/sie mehr, kann er/sie um eine Ausnahme bitten. Einzelne Schüler/innen (z. B. vor der Prüfung) kannst du auf ihrer Karte freigeben."),
@@ -6753,6 +6811,89 @@ function releaseText(st = state.settings) {
   const n = nextRelease(st);
   if (!n) return "Neue Fahrstunden werden in Kürze freigegeben – schau bald wieder rein.";
   return `Neue Fahrstunden gibt es jeden ${WEEKDAY_FULL[st.release_weekday - 1]} ab ${String(st.release_time).slice(0, 5)} Uhr – nächste Freigabe: ${fmtDay(n.toISOString())}, ${fmtTime(n.toISOString())} Uhr.`;
+}
+// 🎉 Bundesland für die Feiertage (+ Heiligabend/Silvester)
+function stateSelect(value) {
+  return el("select", {}, el("option", { value: "" }, "– Bundesland wählen –"), BUNDESLAENDER.map(([c, n]) => el("option", { value: c, selected: c === value }, n)));
+}
+async function saveHolidayState(patch) {
+  const { error } = await sb.from("settings").update(patch).eq("teacher_id", state.profile.id);
+  if (error) throw new Error(/holiday_/.test(error.message || "") ? "Dafür muss erst das neue SQL in Supabase laufen." : error.message);
+  Object.assign(state.settings, patch);
+}
+function nextHolidays(n = 3) {
+  const out = [], today = dateInput(new Date()), y = new Date().getFullYear();
+  for (const yr of [y, y + 1]) for (const [k, nm] of Object.entries(holidaysOf(yr, state.settings.holiday_state, state.settings.holiday_extra)).sort())
+    if (k >= today && out.length < n) out.push(`${fmtDayStr(k)} ${nm}`);
+  return out;
+}
+// Wie viele Feiertage fallen in einem Jahr auf Arbeitstage (Mo–Fr, Sa nur wenn Arbeitstag)?
+function workdayHolidays(year, st = state.settings.holiday_state, extra = state.settings.holiday_extra) {
+  return Object.entries(holidaysOf(year, st, extra)).filter(([k]) => isWorkday(fromInputs(k, "12:00"))).sort();
+}
+const holCountText = (year, st, extra) => {
+  const days = Object.keys(holidaysOf(year, st, extra)).map((k) => fromInputs(k, "12:00").getDay());
+  const wk = days.filter((g) => g >= 1 && g <= 5).length, sat = days.filter((g) => g === 6).length;
+  const satWork = !state.settings || state.settings.saturday_work !== false;
+  return `${year}: ${wk} Feiertag${wk === 1 ? "" : "e"} von Montag bis Freitag` + (satWork && sat ? ` (+ ${sat} am Samstag)` : "");
+};
+function holidaySettings() {
+  if (!feat("holidays")) return null;
+  const sel = stateSelect(state.settings.holiday_state || "");
+  const extra = el("input", { type: "checkbox", checked: !!state.settings.holiday_extra });
+  const info = el("p", { class: "small", style: "margin:6px 0 0" });
+  const yr = new Date().getFullYear();
+  const count = el("div", { class: "hol-count" });
+  const list = el("details", { class: "hol-list" });
+  const paint = () => {
+    const st = sel.value || null, ex = extra.checked;
+    count.replaceChildren(el("b", {}, "🎉 " + holCountText(yr, st, ex)), el("div", { class: "small" }, holCountText(yr + 1, st, ex)));
+    list.replaceChildren(el("summary", {}, `Alle Feiertage ${yr} ansehen`),
+      el("ul", {}, Object.entries(holidaysOf(yr, st, ex)).sort().map(([k, nm]) => {
+        const d = fromInputs(k, "12:00"), work = isWorkday(d);
+        return el("li", { class: work ? "" : "muted" }, `${fmtDayStr(k)} – ${nm}`, work ? "" : " (kein Arbeitstag)");
+      })));
+    info.textContent = st ? "Nächste Feiertage: " + nextHolidays().join(" · ") : "Noch kein Bundesland gewählt – es gelten nur die bundesweiten Feiertage.";
+  };
+  sel.addEventListener("change", paint); extra.addEventListener("change", paint);
+  paint();
+  const save = el("button", { class: "btn small" }, "Speichern");
+  save.onclick = () => busy(save, async () => {
+    await saveHolidayState({ holiday_state: sel.value || null, holiday_extra: extra.checked });
+    paint(); toast("🎉 Feiertage gespeichert.");
+  });
+  return el("div", {},
+    el("h3", { style: "margin-top:18px" }, "🎉 Feiertage"),
+    el("p", { class: "muted small" }, "An Feiertagen hast du normalerweise frei: Sie stehen im Kalender, „Wiederholen“ lässt sie aus und Schüler/innen sehen „Feiertag“. Termine kannst du trotzdem anlegen."),
+    el("div", { class: "done-row", style: "gap:8px;flex-wrap:wrap" }, sel, save),
+    el("label", { class: "check", style: "margin-top:8px" }, extra, el("span", {}, "Heiligabend (24.12.) und Silvester (31.12.) auch frei")),
+    count, list, info);
+}
+// Fahrlehrer ohne Bundesland: einmal nachfragen (wieder nach einem Tag, wenn „Später“)
+function maybeAskState() {
+  if (!isAdmin() || !feat("holidays") || !state.settings || state.settings.holiday_state || modal.open || state.readonly) return false;
+  const k = "fsp_state_later_" + state.profile.id;
+  let later = 0; try { later = Number(localStorage.getItem(k) || 0); } catch { /* egal */ }
+  if (Date.now() - later < 86400000) return false;
+  const sel = stateSelect("");
+  const ok = el("button", { class: "btn ok", disabled: true }, "Speichern");
+  const cnt = el("div", { class: "hol-count", hidden: true });
+  sel.addEventListener("change", () => {
+    ok.disabled = !sel.value; cnt.hidden = !sel.value;
+    if (sel.value) cnt.replaceChildren(el("b", {}, "🎉 " + holCountText(new Date().getFullYear(), sel.value, false)));
+  });
+  ok.onclick = () => busy(ok, async () => {
+    await saveHolidayState({ holiday_state: sel.value });
+    closeModal(); toast(`🎉 ${stateName(sel.value)} – Feiertage sind eingetragen.`); render();
+  });
+  openModal("🎉 Aus welchem Bundesland kommst du?",
+    el("p", {}, "Damit die App die ", el("b", {}, "Feiertage"), " deines Bundeslands kennt. An Feiertagen hast du normalerweise frei – sie stehen dann im Kalender und „Wiederholen“ lässt sie aus."),
+    el("p", { class: "muted small" }, "Termine an einem Feiertag kannst du trotzdem anlegen. Ändern geht jederzeit unter Einstellungen → Buchungsregeln."),
+    el("label", {}, "Bundesland"), sel, cnt,
+    el("div", { class: "actions" }, ok),
+    el("p", { class: "muted small", style: "text-align:center;margin:10px 0 0" },
+      el("button", { type: "button", class: "link-btn", onclick: () => { try { localStorage.setItem(k, String(Date.now())); } catch { /* egal */ } closeModal(); } }, "Später")));
+  return true;
 }
 function releaseSettings() {
   const day = el("select", {}, el("option", { value: "" }, "– kein fester Tag –"), WEEKDAY_FULL.map((n, i) => el("option", { value: String(i + 1) }, n)));
@@ -6825,7 +6966,7 @@ async function studentCalendar() {
   const notReleased = [];
   if (counts) for (let d = new Date(Math.max(from.getTime(), dayStart(new Date()).getTime())); d < to; d = addDays(d, 1)) {
     const key = dateInput(d);
-    if (!isWorkday(d) || offOn(d)) continue;
+    if (!isWorkday(d) || offOn(d) || holidayOn(d)) continue;
     if (counts.some((c) => String(c.day).slice(0, 10) === key && c.total > 0) || slots.some((s) => dateInput(s.starts_at) === key)) continue;
     notReleased.push({ at: fromInputs(key, "00:02").toISOString(),
       node: el("div", { class: "slot not-released", role: "note" }, el("div", { class: "fd-title" }, "📅 Noch nicht freigegeben"),
@@ -6860,7 +7001,8 @@ async function studentCalendar() {
       ? (own.data || []).find((b) => b.slot_id === s.slot_id && b.actual_minutes === null && b.slots) : null;
     return ownB ? el("div", { class: "slot-with-cancel" }, slotBtn,
       el("button", { class: "btn small cancel-strong", onclick: () => openStudentCancel(ownB) }, "✗ Fahrstunde absagen")) : slotBtn;
-  }, null, offExtras(null).concat(examExtras, fullDays, notReleased));
+  }, null, offExtras(null).concat(examExtras, fullDays, notReleased,
+    holidayExtras((key) => slots.some((s) => dateInput(s.starts_at) === key) || (counts || []).some((c) => String(c.day).slice(0, 10) === key && c.total > 0))));
 
   // Zugang läuft bald ab bzw. ist abgelaufen (Schonfrist) → Hinweis an den Schüler
   const left = daysLeft(state.profile.valid_until);

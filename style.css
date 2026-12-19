@@ -1105,3 +1105,14 @@ html.dark .slot.not-released, html.dark .release-banner { background: #3a2f0b; c
 .release-card .rc-group { margin-top: 6px; }
 .rel-notice { border-style: dashed; }
 .ov-chip.held { background: var(--free-bg); color: var(--free-fg); border: 1px dashed var(--free-bd); }
+
+/* 🎉 Feiertage */
+.ov-chip.hol { background: #fff4d6; color: #8a5a00; border-color: #f3d27a; }
+html.dark .ov-chip.hol { background: #3a2f12; color: #ffd98a; border-color: #7a6223; }
+.mcal-day.hol { background: #fff4d6; color: #8a5a00; border-color: #f3d27a; }
+.slot.holiday { text-align: left; border-radius: 10px; padding: 8px 10px; background: #fff8e6; border: 1px dashed #f3d27a; color: #8a5a00; cursor: default; }
+html.dark .slot.holiday { background: #2f2712; color: #ffd98a; border-color: #7a6223; }
+.hol-count { margin: 10px 0 4px; padding: 10px 12px; border-radius: 12px; background: #fff8e6; border: 1px solid #f3d27a; color: #6b4600; }
+html.dark .hol-count { background: #2f2712; color: #ffd98a; border-color: #7a6223; }
+.hol-list { margin: 6px 0; }
+.hol-list ul { margin: 6px 0 0; padding-left: 18px; font-size: 14px; }

@@ -2791,3 +2791,17 @@ select cron.schedule('fsp-release', '* * * * *', $cron$
     body := '{"kind":"released"}'::jsonb)
   where exists (select 1 from public.slots where release_at <= now() and not release_notified)
 $cron$);
+-- ===== Paket 19.12.2026 b: 🎉 Feiertage nach Bundesland =====
+-- Bundesland (Kürzel) und „Heiligabend/Silvester auch frei“ pro Fahrlehrer
+alter table public.settings add column if not exists holiday_state text
+  check (holiday_state in ('BW','BY','BE','BB','HB','HH','HE','MV','NI','NW','RP','SL','SN','ST','SH','TH'));
+alter table public.settings add column if not exists holiday_extra boolean not null default false;
+
+-- Beim Anlegen eines Fahrlehrers: Haupt-Admin/Fahrschul-Admin trägt das Bundesland gleich mit ein
+create or replace function public.set_teacher_state(p_id uuid, p_state text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not can_manage_teacher(p_id) then raise exception 'Das darfst du nicht ändern'; end if;
+  update settings set holiday_state = p_state where teacher_id = p_id;
+end $$;
+grant execute on function public.set_teacher_state(uuid, text) to authenticated;
