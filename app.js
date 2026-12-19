@@ -1377,14 +1377,16 @@ async function loadUserAndRender() {
     // Schüler: ist der Zugang wirklich aktiv (auch der Fahrlehrer nicht gesperrt)?
     state.active = !!(await sb.rpc(profile.role === "teacher" ? "is_teacher" : "is_active")).data;
     // Gesperrt / abgeschlossen / abgelaufen: noch 3 Monate die eigenen Fahrstunden ansehen (nichts buchen)
-    state.readonly = !state.active && profile.role === "student" && !!(await sb.rpc("can_view_own")).data;
+    // Prüfung bestanden (= Archiv): nur noch ansehen – keine Anfragen, keine Warteliste
+    state.passed = profile.role === "student" && !!(await sb.rpc("student_passed", { p_id: profile.id })).data;
+    state.readonly = profile.role === "student" && (state.passed ? state.active || !!(await sb.rpc("can_view_own")).data : !state.active && !!(await sb.rpc("can_view_own")).data);
+    if (state.passed && state.readonly) state.active = false;
     // Neu registriert und wartet auf Freischaltung → Fahrlehrer einmal benachrichtigen
     if (profile.role === "student" && profile.status === "pending") {
       const k = "fsp_reg_notified_" + profile.id;
       let sent = false; try { sent = !!localStorage.getItem(k); } catch { /* egal */ }
       if (!sent) { sb.functions.invoke("notify", { body: { kind: "registered", ids: [profile.id], event: "registered" } }).catch(() => {}); try { localStorage.setItem(k, "1"); } catch { /* egal */ } }
     }
-    state.passed = profile.role === "student" && !!(await sb.rpc("student_passed", { p_id: profile.id })).data;
   } catch (e) { fail(e); }
   state.tab = homeTab();
   renderUserbox();
@@ -2255,8 +2257,9 @@ async function render() {
   const fab = isAdmin() && ["today", "calendar", "students"].includes(state.tab)
     ? el("button", { class: "fab", "aria-label": "Neu anlegen", onclick: openAddMenu }, "＋") : null;
   const roNote = state.readonly ? el("div", { class: "notice", style: "margin-bottom:12px" }, el("b", {}, "👀 Nur ansehen: "),
-    state.profile.status === "blocked" && state.profile.finished_at ? "Deine Ausbildung ist abgeschlossen. " : state.profile.status === "blocked" ? "Dein Zugang ist deaktiviert. " : "Dein Zugang ist abgelaufen. ",
-    "Du kannst dir deine Fahrstunden und deinen Ausbildungsstand noch 3 Monate ansehen, aber keine Fahrstunden mehr anfragen.") : null;
+    state.passed ? "🎉 Du hast die Prüfung bestanden – herzlichen Glückwunsch! " : state.profile.status === "blocked" && state.profile.finished_at ? "Deine Ausbildung ist abgeschlossen. " : state.profile.status === "blocked" ? "Dein Zugang ist deaktiviert. " : "Dein Zugang ist abgelaufen. ",
+    state.passed ? "Du kannst dir deine Fahrstunden und deinen Ausbildungsstand weiter ansehen, aber keine Fahrstunden mehr anfragen."
+      : "Du kannst dir deine Fahrstunden und deinen Ausbildungsstand noch 3 Monate ansehen, aber keine Fahrstunden mehr anfragen.") : null;
   app.classList.toggle("readonly", !!state.readonly);
   app.replaceChildren(...[tabbar, back, expiryNote, roNote, content, fab].filter(Boolean));
   if (!history.state || !history.state.tab) history.replaceState({ tab: state.tab }, "");
@@ -2434,7 +2437,7 @@ async function openSick(kind = "krank") {
     try {
       const [a, b] = range();
       const [st, bk] = await Promise.all([
-        students.length ? { data: students } : myProfiles().select("id,first_name,last_name,email,phone").eq("role", "student").eq("status", "active").order("last_name"),
+        students.length ? { data: students } : currentStudents(),
         sb.from("bookings").select("id,status,student_id,slots!inner(starts_at,duration_min)").in("status", ["requested", "queued", "offered", "confirmed"])
           .is("actual_minutes", null).gte("slots.starts_at", a.toISOString()).lt("slots.starts_at", b.toISOString()),
       ]);
@@ -2494,6 +2497,16 @@ async function openSick(kind = "krank") {
   load();
 }
 // Nach der Krankmeldung: E-Mail an alle (Bcc) und WhatsApp je Schüler
+// Nur aktuelle Schüler/innen: freigeschaltet, nicht bestanden (= Archiv), Zugang nicht abgelaufen.
+// Bestandene/archivierte bekommen keine Krank-/Urlaubs-Nachrichten – sie können die App nur noch ansehen.
+async function currentStudents() {
+  const st = await myProfiles().select("id,first_name,last_name,email,phone,valid_until").eq("role", "student").eq("status", "active").order("last_name");
+  if (st.error || !(st.data || []).length) return st;
+  const ex = await sb.from("exams").select("student_id").eq("kind", "praxis").eq("result", "passed").in("student_id", st.data.map((x) => x.id));
+  const passed = new Set((ex.data || []).map((x) => x.student_id));
+  const cut = dateInput(addDays(new Date(), -GRACE_DAYS));
+  return { data: st.data.filter((x) => !passed.has(x.id) && !(x.valid_until && x.valid_until < cut)) };
+}
 function sickShare(who, msg, sent, K = AWAY.krank) {
   state.renderOnClose = true;
   const full = `${msg}\n\n${teacherSignature()}`;

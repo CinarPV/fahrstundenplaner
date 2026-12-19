@@ -2805,3 +2805,17 @@ begin
   update settings set holiday_state = p_state where teacher_id = p_id;
 end $$;
 grant execute on function public.set_teacher_state(uuid, text) to authenticated;
+-- ===== Paket 19.12.2026 c: Bestanden = Archiv → nur noch ansehen =====
+-- Schüler/innen mit bestandener praktischer Prüfung können selbst nichts mehr anfragen
+-- (der Fahrlehrer kann sie bei Bedarf weiterhin selbst eintragen).
+create or replace function public.bookings_passed_guard()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.student_id = auth.uid() and public.student_passed(new.student_id) then
+    raise exception 'Du hast die Prüfung bestanden – neue Fahrstunden kann nur dein Fahrlehrer eintragen';
+  end if;
+  return new;
+end $$;
+drop trigger if exists bookings_passed_guard on public.bookings;
+create trigger bookings_passed_guard before insert on public.bookings
+  for each row execute function public.bookings_passed_guard();

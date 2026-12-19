@@ -238,8 +238,13 @@ Deno.serve(async (req) => {
       const msg = String(text ?? "").trim().slice(0, 400);
       if (msg) {
         const w = teacherWords((await teacherSettings(user.id))?.teacher_gender);
-        const { data: own } = await admin.from("profiles").select("id").in("id", ids).eq("teacher_id", user.id).eq("role", "student");
-        for (const s of own ?? []) messages.push({ to: s.id, title: `📢 Nachricht von ${w.deinem}`, body: msg });
+        // nur aktuelle Schüler/innen – bestandene (Archiv), gesperrte oder abgelaufene bekommen nichts mehr
+        const { data: own } = await admin.from("profiles").select("id,valid_until").in("id", ids).eq("teacher_id", user.id).eq("role", "student").eq("status", "active");
+        const { data: passed } = await admin.from("exams").select("student_id").eq("kind", "praxis").eq("result", "passed").in("student_id", ids);
+        const passedIds = new Set((passed ?? []).map((x) => x.student_id));
+        const cut = new Date(Date.now() - 28 * 86400000).toISOString().slice(0, 10);
+        for (const s of own ?? []) if (!passedIds.has(s.id) && !(s.valid_until && s.valid_until < cut))
+          messages.push({ to: s.id, title: `📢 Nachricht von ${w.deinem}`, body: msg });
       }
     } else if ((kind === "slots_new" || kind === "slots_remind" || kind === "slot_freed") && Array.isArray(ids) && ids.length && ids.length <= 300) {
       // Freie Termine an alle aktiven Schüler des Fahrlehrers melden (nur wenn der Fahrlehrer das eingeschaltet hat)
@@ -304,6 +309,19 @@ Deno.serve(async (req) => {
     }
 
     if (kind === "test") await new Promise((r) => setTimeout(r, 10000));
+    // Zentral: Schüler/innen bekommen nur Mitteilungen, solange sie aktiv fahren –
+    // nicht wenn deaktiviert/gesperrt, Prüfung bestanden (Archiv) oder Zugang abgelaufen.
+    // Einzige Ausnahme: der Glückwunsch zur bestandenen Prüfung.
+    const toIds = [...new Set(messages.map((m) => m.to))];
+    if (toIds.length && !(kind === "exam" && event === "passed")) {
+      const { data: rcpt } = await admin.from("profiles").select("id,role,status,valid_until").in("id", toIds);
+      const studIds = (rcpt ?? []).filter((p) => p.role === "student").map((p) => p.id);
+      const { data: pas } = studIds.length ? await admin.from("exams").select("student_id").eq("kind", "praxis").eq("result", "passed").in("student_id", studIds) : { data: [] };
+      const pasIds = new Set((pas ?? []).map((x) => x.student_id));
+      const cut = new Date(Date.now() - 28 * 86400000).toISOString().slice(0, 10);
+      const off = new Set((rcpt ?? []).filter((p) => p.role === "student" && (p.status !== "active" || pasIds.has(p.id) || (p.valid_until && p.valid_until < cut))).map((p) => p.id));
+      if (off.size) messages.splice(0, messages.length, ...messages.filter((m) => !off.has(m.to)));
+    }
     let sent = 0;
     for (const m of messages) {
       const { data: subs } = await admin.from("push_subscriptions").select("id,endpoint,p256dh,auth").eq("user_id", m.to);
