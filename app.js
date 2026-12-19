@@ -700,6 +700,7 @@ const FEATURES = [
     ["wa_smart", "💬 WhatsApp-Fenster nur, wenn keine Mitteilung ankommt", "hat der/die Schüler/in Mitteilungen an, kommt nach dem Speichern nur eine kurze Meldung mit „💬 WhatsApp“-Knopf statt eines Fensters"],
     ["reply_chips", "💬 Antwort-Bausteine", "antippbare Texte beim Hinweis an Schüler/innen"],
     ["auto_backup", "☁️ Nach jeder Änderung automatisch sichern", "Daten und Einstellungen werden ca. 30 Sek. nach dem Abhaken, Bestätigen, Eintragen usw. in der Cloud gesichert"],
+    ["release_plan", "🕒 Freigabe planen", "beim „Termine freigeben“ fragen: ⚡ direkt freigeben, 🕒 zu einem Zeitpunkt (z. B. Freitag 19 Uhr) oder 💾 erst nur speichern. Bis zur Freigabe siehst nur du die Termine (🕒) und kannst sie noch ändern – freigegeben wird, was dann im Kalender steht"],
     ["undo", "↩️ „Rückgängig“ nach dem Löschen", "ein paar Sekunden lang (eigene Einträge, Theorie, Privates, freie Termine)"],
     ["moved", "📅 Fahrstunde auf einen anderen Tag legen (Fahrschulsystem)", "z. B. gefahren am 14.01., eingetragen am 10.01. – steht dann am 10.01., lila mit „ursprünglich gefahren 14.01.“", false],
   ]],
@@ -2925,18 +2926,19 @@ function offLabel(t) {
 // Gibt null zurück, wenn es an dem Tag nichts anzuzeigen gibt.
 function dayOverview(daySlots, day, { withOff = true, onClick = null } = {}) {
   const off = withOff ? offOn(day) : null;
-  const n = { confirmed: 0, done: 0, requested: 0, offered: 0, free: 0, missed: 0, failed: 0 };
+  const n = { confirmed: 0, done: 0, requested: 0, offered: 0, free: 0, held: 0, missed: 0, failed: 0 };
   const now = Date.now();
   for (const s of daySlots) {
     const b = activeBooking(s);
     if (b) n[b.status === "confirmed" && b.actual_minutes !== null && b.actual_minutes !== undefined ? "done" : b.status]++;
-    else if (new Date(s.starts_at).getTime() >= now) n.free++;
+    else if (new Date(s.starts_at).getTime() >= now) n[relPending(s) ? "held" : "free"]++;
     else if ((s.bookings || []).some((x) => NOT_HELD_ICON[x.status])) n.failed++;
     else n.missed++;
   }
-  const total = daySlots.length, taken = n.confirmed + n.done;
+  const total = daySlots.length - n.held, taken = n.confirmed + n.done;
   const chip = (cls, text) => el("span", { class: "ov-chip " + cls }, text);
   const chips = [off ? chip("off", offLabel(off)) : null];
+  if (n.held) chips.push(chip("held", `🕒 ${n.held} noch nicht freigegeben`));
   if (total && taken === total) chips.push(chip("full", `✅ Voll belegt · ${taken} von ${total} ${n.done === total ? "gefahren" : "bestätigt"}`));
   else if (total) chips.push(
     chip("all", `${total} freigegeben`),
@@ -3006,7 +3008,7 @@ async function adminToday() {
   // 2 Tage davor mitladen: damit „‹“ von Montag aus auch ein Wochenende mit Einträgen findet
   const from = addDays(start, -2), to = rangeEnd, now = Date.now();
   const [{ data: slots, error }, { data: exams }, planned] = await Promise.all([
-    sb.from("slots").select("id,starts_at,duration_min,meeting_point,note,bookings(id,status,actual_minutes,late_cancel,lesson_type,meeting_point,student_id,decided_at,teacher_note,booked_on,late_student,late_teacher,late_student_seen,late_teacher_seen,student_feedback,lesson_topics,profiles(first_name,last_name,phone,needs_glasses,license_class,is_conversion))")
+    sb.from("slots").select("id,starts_at,duration_min,meeting_point,note,release_at,bookings(id,status,actual_minutes,late_cancel,lesson_type,meeting_point,student_id,decided_at,teacher_note,booked_on,late_student,late_teacher,late_student_seen,late_teacher_seen,student_feedback,lesson_topics,profiles(first_name,last_name,phone,needs_glasses,license_class,is_conversion))")
       .gte("starts_at", from.toISOString()).lt("starts_at", to.toISOString()).order("starts_at"),
     sb.from("exams").select("id,kind,exam_at,duration_min,meeting_point,result,student_id,profiles(first_name,last_name,phone)")
       .gte("exam_at", from.toISOString()).lt("exam_at", to.toISOString()).order("exam_at"),
@@ -3044,7 +3046,7 @@ async function adminToday() {
     const x = lastNotHeld(s);
     return el("button", { type: "button", class: "tr free", onclick: () => openAdminSlot(s.id) },
       el("div", { class: "tr-head" }, el("b", { class: "tr-time" }, fmtTime(s.starts_at)),
-        el("span", { class: "tr-name" }, "🟢 Frei"), el("span", { class: "tr-pill" }, `${s.duration_min} Min.`), el("span", { class: "tr-icon" }, "›")),
+        el("span", { class: "tr-name" }, relPending(s) ? `🕒 ${relShort(s)}` : "🟢 Frei"), el("span", { class: "tr-pill" }, `${s.duration_min} Min.`), el("span", { class: "tr-icon" }, "›")),
       s.note ? el("div", { class: "tr-foot small slot-note" }, "📝 " + s.note) : null,
       // Nur kurzfristige Absagen (Fehlstunde) als Hinweis – rechtzeitige stehen auf der Schüler-Karte und in der Schülerliste
       x && x.late_cancel ? el("div", { class: "tr-foot small muted" }, `${NOT_HELD_ICON[x.status]} ${fullName(x.profiles || {})} – ${STATUS_TEXT[x.status]} · Fehlstunde · wieder frei`) : null);
@@ -3285,7 +3287,7 @@ const activeBooking = (slot) => (slot.bookings || []).find((b) => ["requested", 
 async function adminCalendar() {
   const vr = viewRange(), from = vr.from, to = addDays(vr.from, vr.days);
   const { data: slots, error } = await sb.from("slots")
-    .select("id,starts_at,duration_min,meeting_point,note,bookings(id,status,over_limit,actual_minutes,late_cancel,lesson_type,wish_start,student_id,teacher_note,booked_on,lesson_topics,profiles(first_name,last_name,license_class,needs_glasses,is_conversion))")
+    .select("id,starts_at,duration_min,meeting_point,note,release_at,bookings(id,status,over_limit,actual_minutes,late_cancel,lesson_type,wish_start,student_id,teacher_note,booked_on,lesson_topics,profiles(first_name,last_name,license_class,needs_glasses,is_conversion))")
     .gte("starts_at", from.toISOString()).lt("starts_at", to.toISOString()).order("starts_at");
   if (error) throw error;
   await loadTimeOff();
@@ -3310,6 +3312,7 @@ async function adminCalendar() {
     if (!b && notHeld && (past || notHeld.late_cancel)) label = `${NOT_HELD_ICON[notHeld.status]} ${fullName(notHeld.profiles)} – ${STATUS_TEXT[notHeld.status]}`
       + (notHeld.late_cancel ? " · Fehlstunde" : "") + (past ? "" : " · wieder frei");
     if (!b && notHeld && past) tag = "nicht stattgefunden"; // angesetzt, aber abgesagt/krank – Grund steht im Text
+    if (!b && !past && relPending(s)) { cls = "free held"; tag = "🕒"; label = (label ? label + " · " : "") + "🕒 " + relShort(s); }
     const waiting = (s.bookings || []).filter((x) => x.status === "queued").length;
     if (b && b.status === "requested") { cls = "requested"; tag = b.over_limit ? "⚠️ Ausnahme" : "angefragt"; label = (waiting ? "① " : "") + fullName(b.profiles) + glasses(b.profiles) + (b.wish_start ? ` · ⏰ Wunsch ${fmtTime(b.wish_start)}` : "") + (waiting ? ` · +${waiting} weitere` : ""); }
     if (b && b.status === "offered") { cls = "offered"; tag = "angeboten"; label = fullName(b.profiles) + " – wartet auf Zusage"; }
@@ -3341,6 +3344,7 @@ async function adminCalendar() {
           it("🗑 Mehrere Termine löschen", () => openDeleteMany(slots)),
           slots.length && !isPhone() ? it("⧉ Woche kopieren", () => openCopyWeek(slots)) : null));
     } }, "⋯ Mehr"), feat("remind") ? remindBtn() : null]),
+    await releaseCard(),
     grid,
   );
 }
@@ -3503,6 +3507,93 @@ const WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 const weekdayIndex = (d) => (new Date(d).getDay() + 6) % 7; // Montag = 0
 
 // Neue Termine an Datenbank senden – Termine, die es zur selben Zeit schon gibt, werden übersprungen
+// 🕒 Freigabe planen: slots.release_at leer = freigegeben · Zeitpunkt = Freigabe dann automatisch · 9999 = nur gespeichert (ohne Zeitpunkt)
+const HOLD_AT = "9999-12-31T00:00:00Z";
+const relHeld = (s) => !!(s && s.release_at && new Date(s.release_at).getUTCFullYear() >= 9999);
+const relPending = (s) => !!(s && s.release_at && new Date(s.release_at).getTime() > Date.now());
+const relShort = (s) => (relHeld(s) ? "nicht freigegeben" : `Freigabe ${fmtDay(s.release_at)} ${fmtTime(s.release_at)}`);
+// Fragt: ⚡ direkt · 🕒 zu einem Zeitpunkt · 💾 nur speichern → "now" | Date | "hold" | null (abgebrochen)
+function pickRelease({ title = "Wie freigeben?", intro = "", allowNow = true, allowHold = true, nowText = "⚡ Direkt freigeben" } = {}) {
+  return new Promise((resolve) => {
+    let result = null;
+    const dlg = el("dialog", { class: "release-dlg" });
+    const finish = (v) => { result = v; dlg.close(); };
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(result); });
+    // Vorschlag: zuletzt benutzte Uhrzeit, sonst fester Freigabe-Termin aus den Buchungsregeln, sonst morgen 19:00
+    const fixed = nextRelease();
+    let def = fixed || new Date(Date.now() + 86400000);
+    if (!fixed) { const [h, m] = String(lastPick("release_time", "19:00")).split(":").map(Number); def.setHours(h || 19, m || 0, 0, 0); }
+    const d = el("input", { type: "date", value: dateInput(def), min: dateInput(new Date()) });
+    const t = el("input", { type: "time", step: 300, value: timeInput(def), style: "max-width:130px" });
+    const err = el("p", { class: "small danger-text", hidden: true });
+    const atBtn = el("button", { type: "button", class: "btn" }, "🕒 Zu diesem Zeitpunkt freigeben");
+    atBtn.onclick = () => {
+      const x = fromInputs(d.value, t.value);
+      if (isNaN(x) || x.getTime() <= Date.now() + 30000) { err.textContent = "Bitte einen Zeitpunkt in der Zukunft wählen."; err.hidden = false; return; }
+      savePick("release_time", t.value); finish(x);
+    };
+    const chip = (txt, at) => el("button", { type: "button", class: "chip", onclick: () => { d.value = dateInput(at); t.value = timeInput(at); } }, txt);
+    const big = (cls, head, sub, fn) => el("button", { type: "button", class: "btn rel-big " + cls, onclick: fn }, el("b", {}, head), el("span", { class: "small" }, sub));
+    dlg.append(el("div", { class: "rel-body" },
+      el("h3", {}, title), intro ? el("p", { class: "muted small", style: "margin-top:0" }, intro) : null,
+      allowNow ? big("ok", nowText, "Deine Schüler/innen sehen die Termine sofort", () => finish("now")) : null,
+      el("div", { class: "rel-box" },
+        el("b", {}, "🕒 Zu einem Zeitpunkt freigeben"),
+        el("div", { class: "small muted" }, "Bis dahin siehst nur du die Termine und kannst sie noch ändern. Zum Zeitpunkt wird freigegeben, was dann im Kalender steht – mit Mitteilung an deine Schüler/innen."),
+        el("div", { class: "row", style: "margin-top:6px" }, el("div", {}, el("label", {}, "Tag"), d), el("div", {}, el("label", {}, "Uhrzeit"), t)),
+        fixed ? el("div", { class: "chips", style: "margin-top:6px" }, chip(`Wie immer: ${WEEKDAY_FULL[state.settings.release_weekday - 1]} ${String(state.settings.release_time).slice(0, 5)}`, fixed)) : null,
+        err, el("div", { class: "actions", style: "margin:8px 0 0" }, atBtn)),
+      allowHold ? big("ghost", "💾 Nur speichern – noch nicht freigeben", "Nur du siehst sie (🕒). Freigeben später im Kalender: alle auf einmal, einzeln oder zu einem Zeitpunkt", () => finish("hold")) : null,
+      el("div", { class: "actions" }, el("button", { type: "button", class: "btn ghost", onclick: () => finish(null) }, "Abbrechen"))));
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+// Termine freigeben (jetzt / Zeitpunkt / nur gespeichert) – „jetzt“ meldet sie gleich wie gewohnt an die Schüler/innen
+async function setRelease(ids, rel) {
+  if (!ids.length || !rel) return false;
+  const patch = rel === "now" ? { release_at: null, release_notified: true } : { release_at: rel === "hold" ? HOLD_AT : rel.toISOString(), release_notified: false };
+  const { error } = await sb.from("slots").update(patch).in("id", ids);
+  if (error) throw new Error(/release_/.test(error.message || "") ? "Dafür muss erst das neue SQL in Supabase laufen." : error.message);
+  if (rel === "now" && (state.settings.notify_new_slots || feat("waitlist")))
+    sb.functions.invoke("notify", { body: { kind: "slots_new", ids: ids.slice(0, 300) } }).catch(() => {});
+  toast(rel === "now" ? `✓ ${ids.length} Termin${ids.length === 1 ? "" : "e"} freigegeben.` + (state.settings.notify_new_slots ? " Schüler/innen werden benachrichtigt." : "")
+    : rel === "hold" ? `💾 ${ids.length} Termin${ids.length === 1 ? "" : "e"} – noch nicht freigegeben.` : `🕒 Freigabe am ${fmtDay(rel.toISOString())} um ${fmtTime(rel.toISOString())} Uhr.`);
+  return true;
+}
+// Kasten im Kalender: alle noch nicht freigegebenen Termine – nach Freigabe-Zeitpunkt gruppiert, mit Tagen
+async function releaseCard() {
+  if (!feat("release_plan")) return null;
+  const { data, error } = await sb.from("slots").select("id,starts_at,release_at,bookings(status)")
+    .gt("release_at", new Date().toISOString()).gte("starts_at", new Date().toISOString()).order("starts_at");
+  if (error) return null;   // SQL noch nicht gelaufen → Kasten einfach weglassen
+  const list = (data || []).filter((s) => !(s.bookings || []).some((b) => ["requested", "confirmed", "offered"].includes(b.status)));
+  if (!list.length) return null;
+  const groups = new Map();
+  for (const s of list) { const k = relHeld(s) ? "hold" : s.release_at; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(s); }
+  const keys = [...groups.keys()].sort((a, b) => (a === "hold") - (b === "hold") || String(a).localeCompare(String(b)));
+  const ids = list.map((s) => s.id);
+  const all = el("button", { class: "btn small ok" }, "⚡ Alle jetzt freigeben");
+  all.onclick = () => busy(all, async () => { if (await setRelease(ids, "now")) render(); });
+  const plan = el("button", { class: "btn small" }, "🕒 Zeitpunkt einstellen");
+  plan.onclick = () => busy(plan, async () => {
+    const r = await pickRelease({ title: `🕒 ${ids.length} Termin${ids.length === 1 ? "" : "e"} freigeben`, allowNow: true, allowHold: false });
+    if (await setRelease(ids, r)) render();
+  });
+  return el("div", { class: "card release-card" },
+    el("div", { class: "rc-head" }, el("b", {}, `🕒 Noch nicht freigegeben: ${ids.length} Termin${ids.length === 1 ? "" : "e"}`),
+      el("span", { class: "small muted" }, "Nur du siehst sie – antippen zum Ändern oder einzeln Freigeben")),
+    keys.map((k) => {
+      const g = groups.get(k);
+      const days = [...new Map(g.map((s) => [dateInput(s.starts_at), s])).values()];
+      return el("div", { class: "rc-group" },
+        el("div", { class: "small" }, k === "hold" ? "💾 Ohne Zeitpunkt (nur gespeichert)" : `🕒 Freigabe ${fmtDay(k)}, ${fmtTime(k)} Uhr`),
+        el("div", { class: "chips" }, days.map((s) => el("button", { type: "button", class: "chip", onclick: () => { showDate(new Date(s.starts_at)); render(); } },
+          `${fmtDay(s.starts_at)} (${g.filter((x) => dateInput(x.starts_at) === dateInput(s.starts_at)).length})`))));
+    }),
+    el("div", { class: "actions", style: "margin:6px 0 0" }, all, plan));
+}
+
 async function insertSlots(list) {
   if (!list.length) throw new Error("Keine Termine ausgewählt");
   const times = list.map((x) => new Date(x.starts_at).getTime());
@@ -4014,12 +4105,25 @@ function newSlotForm(opts = {}) {
     }
     let list = build();
     if (mode === "assign" && !student) { assignBox.scrollIntoView({ behavior: "smooth", block: "start" }); search.focus(); throw new Error("Bitte oben eine/n Schüler/in antippen"); }
+    // 🕒 Freigabe planen: direkt · zu einem Zeitpunkt · nur speichern
+    let rel = "now";
+    if (mode === "free" && feat("release_plan") && list.length) {
+      rel = await pickRelease({ title: `${list.length} Termin${list.length === 1 ? "" : "e"} – wie freigeben?` });
+      if (!rel) return;
+    }
     list = await avoidOverlap(list);
     if (!list) return;
+    if (rel !== "now") list = list.map((x) => ({ ...x, release_at: rel === "hold" ? HOLD_AT : rel.toISOString() }));
     if (times.length) savePick("times", times);
     await meetSlot.commit();
     const res = await insertSlots(list);
     showDate(new Date(list[0].starts_at));
+    if (mode === "free" && rel !== "now") {
+      const n = res.rows.length, pl = n === 1 ? "" : "e";
+      toast(rel === "hold" ? `💾 ${n} Termin${pl} gespeichert – noch nicht freigegeben (🕒 im Kalender).`
+        : `🕒 ${n} Termin${pl} gespeichert – Freigabe am ${fmtDay(rel.toISOString())} um ${fmtTime(rel.toISOString())} Uhr.` + (res.skipped ? ` (${res.skipped} gab es schon)` : ""));
+      closeModal(); render(); return;
+    }
     if (mode === "free") {
       // Neue Termine → (wenn eingeschaltet) alle Schüler benachrichtigen
       if ((state.settings.notify_new_slots || feat("waitlist")) && res.rows.length) sb.functions.invoke("notify", { body: { kind: "slots_new", ids: res.rows.map((r) => r.id).slice(0, 300) } }).catch(() => {});
@@ -4460,7 +4564,7 @@ function openGiveToQueued(q, first, slot) {
 
 async function openAdminSlot(slotId) {
   const { data: slot, error } = await sb.from("slots")
-    .select("id,starts_at,duration_min,meeting_point,note,original_start,bookings(id,status,student_id,student_note,admin_reply,meeting_point,actual_minutes,cancel_reason,late_cancel,lesson_type,change_meeting,wish_start,wish_meeting,counter_from,change_start,change_dur,change_note,no_pay,teacher_note,booked_on,created_at,decided_at,late_student,late_teacher,late_student_seen,late_teacher_seen,student_feedback,lesson_topics,profiles(first_name,last_name,license_class,needs_glasses,is_conversion,phone))")
+    .select("id,starts_at,duration_min,meeting_point,note,original_start,release_at,bookings(id,status,student_id,student_note,admin_reply,meeting_point,actual_minutes,cancel_reason,late_cancel,lesson_type,change_meeting,wish_start,wish_meeting,counter_from,change_start,change_dur,change_note,no_pay,teacher_note,booked_on,created_at,decided_at,late_student,late_teacher,late_student_seen,late_teacher_seen,student_feedback,lesson_topics,profiles(first_name,last_name,license_class,needs_glasses,is_conversion,phone))")
     .eq("id", slotId).single();
   if (error) return fail(error);
 
@@ -4556,6 +4660,21 @@ async function openAdminSlot(slotId) {
       });
       parts.push(el("div", { class: "actions", style: "margin:0 0 10px" }, nudge));
     }
+    // 🕒 Noch nicht freigegeben: jetzt freigeben oder Zeitpunkt ändern
+    if (relPending(slot) && new Date(slot.starts_at).getTime() > Date.now()) {
+      const relNow = el("button", { class: "btn small ok" }, "⚡ Jetzt freigeben");
+      relNow.onclick = () => busy(relNow, async () => { await saveTime(); if (await setRelease([slot.id], "now")) { closeModal(); render(); } });
+      const relAt = el("button", { class: "btn small" }, relHeld(slot) ? "🕒 Zeitpunkt einstellen" : "🕒 Zeitpunkt ändern");
+      relAt.onclick = () => busy(relAt, async () => {
+        const r = await pickRelease({ title: "🕒 Diesen Termin freigeben", allowNow: false, allowHold: !relHeld(slot) });
+        if (!r) return;
+        await saveTime();
+        if (await setRelease([slot.id], r)) { closeModal(); render(); }
+      });
+      parts.push(el("div", { class: "notice rel-notice" }, el("b", {}, "🕒 " + (relHeld(slot) ? "Noch nicht freigegeben" : `Wird am ${fmtDay(slot.release_at)} um ${fmtTime(slot.release_at)} Uhr freigegeben`)),
+        el("div", { class: "small" }, "Bis dahin sieht ihn nur du – Zeit, Dauer und Treffpunkt kannst du noch ändern."),
+        el("div", { class: "actions", style: "margin:6px 0 0" }, relNow, relAt)));
+    }
     const bookForm = await bookForStudentForm(slot, saveTime, () => meet.value());
     if (historyCard) {
       // Nach Absage/Krankmeldung: oben was war, direkt darunter neu vergeben – Zeit ändern/löschen weiter unten
@@ -4564,7 +4683,7 @@ async function openAdminSlot(slotId) {
       parts.push(el("hr"), el("p", {}, el("span", { class: "badge confirmed", style: "background:var(--free-bg);color:var(--free-fg);border-color:var(--free-bd)" }, "Frei")),
         timeFields, el("div", { class: "actions" }, save, del));
     } else {
-      parts.push(el("p", {}, el("span", { class: "badge confirmed", style: "background:var(--free-bg);color:var(--free-fg);border-color:var(--free-bd)" }, "Frei")),
+      parts.push(el("p", {}, el("span", { class: "badge confirmed", style: "background:var(--free-bg);color:var(--free-fg);border-color:var(--free-bd)" }, relPending(slot) ? "🕒 Geplant" : "Frei")),
         timeFields, el("div", { class: "actions" }, save, del), el("hr"), bookForm);
     }
   } else {
@@ -6626,7 +6745,11 @@ function nextRelease(st = state.settings) {
   d.setDate(d.getDate() + add);
   return d;
 }
+// Geplante Freigabe (🕒) der/des Fahrlehrer/in – kommt vor dem festen Wochentermin, wenn sie früher ist
+const plannedFirst = (st) => { const p = st === state.settings ? state.plannedRelease : null, n = nextRelease(st); return p && (!n || p < n) ? p : null; };
 function releaseText(st = state.settings) {
+  const p = plannedFirst(st);
+  if (p) return `Neue Fahrstunden werden am ${fmtDay(p.toISOString())} um ${fmtTime(p.toISOString())} Uhr freigegeben – schau dann wieder rein.`;
   const n = nextRelease(st);
   if (!n) return "Neue Fahrstunden werden in Kürze freigegeben – schau bald wieder rein.";
   return `Neue Fahrstunden gibt es jeden ${WEEKDAY_FULL[st.release_weekday - 1]} ab ${String(st.release_time).slice(0, 5)} Uhr – nächste Freigabe: ${fmtDay(n.toISOString())}, ${fmtTime(n.toISOString())} Uhr.`;
@@ -6657,12 +6780,14 @@ function releaseSettings() {
 
 async function studentCalendar() {
   const vr = viewRange(), from = vr.from, to = addDays(vr.from, vr.days);
-  const [{ data, error }, own, myExams, dayCounts] = await Promise.all([
+  const [{ data, error }, own, myExams, dayCounts, planned] = await Promise.all([
     sb.rpc("get_calendar", { p_from: from.toISOString(), p_to: to.toISOString() }),
     sb.from("bookings").select("id,slot_id,status,actual_minutes,meeting_point,late_student,late_teacher,late_student_seen,late_teacher_seen,slots(starts_at,duration_min,meeting_point)").eq("student_id", state.profile.id).eq("status", "confirmed"),
     sb.from("exams").select("id,kind,exam_at,duration_min,result,note,meeting_point").eq("student_id", state.profile.id).order("exam_at"),
     sb.rpc("calendar_day_counts", { p_from: from.toISOString(), p_to: to.toISOString() }),
+    sb.rpc("next_planned_release"),
   ]);
+  state.plannedRelease = planned && !planned.error && planned.data ? new Date(planned.data) : null;
   const exams = myExams.data || [];
   const counts = dayCounts && !dayCounts.error ? dayCounts.data || [] : null;   // null = SQL noch nicht da → keine Hinweise
   await loadTimeOff();
@@ -6704,7 +6829,8 @@ async function studentCalendar() {
     if (counts.some((c) => String(c.day).slice(0, 10) === key && c.total > 0) || slots.some((s) => dateInput(s.starts_at) === key)) continue;
     notReleased.push({ at: fromInputs(key, "00:02").toISOString(),
       node: el("div", { class: "slot not-released", role: "note" }, el("div", { class: "fd-title" }, "📅 Noch nicht freigegeben"),
-        el("div", { class: "fd-text" }, state.settings.release_weekday ? `Nächste Freigabe: ${fmtDay(nextRelease().toISOString())}, ${fmtTime(nextRelease().toISOString())} Uhr` : "Fahrstunden kommen in Kürze")) });
+        el("div", { class: "fd-text" }, plannedFirst(state.settings) ? `Nächste Freigabe: ${fmtDay(state.plannedRelease.toISOString())}, ${fmtTime(state.plannedRelease.toISOString())} Uhr`
+          : state.settings.release_weekday ? `Nächste Freigabe: ${fmtDay(nextRelease().toISOString())}, ${fmtTime(nextRelease().toISOString())} Uhr` : "Fahrstunden kommen in Kürze")) });
   }
   // Diese Woche noch gar nichts freigegeben (nur für kommende Tage)?
   const weekEmpty = counts && to.getTime() > now && !counts.some((c) => c.total > 0) && !slots.some((s) => !s.mine && new Date(s.starts_at).getTime() > now);

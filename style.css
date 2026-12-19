@@ -1089,3 +1089,19 @@ html.dark .move-sec input { background: #fff; color: #1f2328; }
 .release-banner .rb-text { font-size: 14.5px; margin-top: 4px; }
 html.dark .slot.full-day, html.dark .release-banner.full { background: #3b1717; color: #ffc9c7; border-color: #d9534f; }
 html.dark .slot.not-released, html.dark .release-banner { background: #3a2f0b; color: #ffe08a; border-color: #e0a800; }
+
+/* 🕒 Freigabe planen */
+.release-dlg { width: min(460px, calc(100vw - 24px)); max-height: 90dvh; overflow: auto; }
+.release-dlg .rel-body { padding: 16px; }
+.release-dlg h3 { margin: 0 0 8px; }
+.rel-big { width: 100%; display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 2px; margin-top: 10px; white-space: normal; }
+.rel-big .small { font-weight: normal; opacity: .9; }
+.rel-box { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin-top: 10px; background: var(--card); }
+.release-dlg .chip, .release-card .chip { font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--text); cursor: pointer; }
+.release-dlg .chips, .release-card .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.slot.free.held { border-style: dashed; opacity: .85; }
+.release-card { border: 1px dashed var(--free-bd); background: var(--free-bg); color: var(--text); margin-bottom: 10px; }
+.release-card .rc-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.release-card .rc-group { margin-top: 6px; }
+.rel-notice { border-style: dashed; }
+.ov-chip.held { background: var(--free-bg); color: var(--free-fg); border: 1px dashed var(--free-bd); }

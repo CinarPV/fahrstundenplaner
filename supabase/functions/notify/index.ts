@@ -73,7 +73,7 @@ Deno.serve(async (req) => {
     const { kind, ids, event, text } = await req.json();
     // „evening“ kommt vom nächtlichen Zeitplan (pg_cron) mit geheimem Schlüssel aus der Datenbank – sonst muss jemand angemeldet sein
     let user: { id: string } = { id: "" };
-    if (kind === "evening" || kind === "hour") {
+    if (kind === "evening" || kind === "hour" || kind === "released") {
       const { data: sec } = await admin.from("app_secrets").select("value").eq("name", "cron").maybeSingle();
       if (!sec || !sec.value || req.headers.get("x-cron-secret") !== sec.value) return json({ error: "Nicht erlaubt" }, 403);
     } else {
@@ -92,6 +92,55 @@ Deno.serve(async (req) => {
         settingsCache.set(id, data ?? null);
       }
       return settingsCache.get(id);
+    };
+
+    // Freie Termine melden (neu / erinnern / wieder frei / geplante Freigabe) – an alle aktiven Schüler/innen und die Warteliste
+    const freeSlotMsgs = async (kind: string, slotRows: { id: string; starts_at: string; teacher_id: string }[], skipStudent: string) => {
+      const nowIso = new Date().toISOString();
+      // noch nicht freigegebene Termine (🕒) nie melden
+      const { data: held } = await admin.from("slots").select("id").in("id", slotRows.map((x) => x.id)).gt("release_at", nowIso);
+      const heldIds = new Set((held ?? []).map((x) => x.id));
+      slotRows = slotRows.filter((x) => x.starts_at > nowIso && !heldIds.has(x.id));
+      const teacherId = slotRows[0]?.teacher_id;
+      const st = teacherId ? await teacherSettings(teacherId) as Record<string, unknown> | null : null;
+      const flag = kind === "slots_new" ? "notify_new_slots" : kind === "slot_freed" ? "notify_freed" : "notify_button";
+      // „Alle erinnern“ (slots_remind) drückt der Fahrlehrer selbst – dafür keine Einstellung nötig
+      const toAll = kind === "slots_remind" || !!st?.[flag];
+      if (teacherId && st && !st.booking_closed) {
+        // wirklich noch frei? (keine offene Anfrage/Buchung) und kein gesperrter Tag
+        const { data: act } = await admin.from("bookings").select("slot_id").in("slot_id", slotRows.map((x) => x.id)).in("status", ["requested", "offered", "confirmed"]);
+        const taken = new Set((act ?? []).map((x) => x.slot_id));
+        const { data: off } = await admin.from("time_off").select("from_day,to_day").eq("teacher_id", teacherId);
+        const day = (iso: string) => new Date(iso).toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" });
+        const free = slotRows.filter((x) => !taken.has(x.id) && !(off ?? []).some((o) => day(x.starts_at) >= o.from_day && day(x.starts_at) <= o.to_day))
+          .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
+        if (free.length) {
+          // aktive Schüler: freigeschaltet, nicht bestanden, Zugang nicht abgelaufen
+          const { data: studs } = await admin.from("profiles").select("id,valid_until").eq("teacher_id", teacherId).eq("role", "student").eq("status", "active");
+          const { data: passed } = await admin.from("exams").select("student_id").eq("kind", "praxis").eq("result", "passed");
+          const passedIds = new Set((passed ?? []).map((x) => x.student_id));
+          const cut = new Date(Date.now() - 28 * 86400000).toISOString().slice(0, 10);
+          const okIds = new Set((studs ?? []).filter((x) => !passedIds.has(x.id) && x.id !== skipStudent && !(x.valid_until && x.valid_until < cut)).map((x) => x.id));
+          const to = toAll ? [...okIds] : [];
+          // Warteliste: wer sich für einen dieser Tage eintragen hat, bekommt immer Bescheid (danach wird der Eintrag gelöscht)
+          const freeDays = [...new Set(free.map((x) => day(x.starts_at)))];
+          const { data: wl } = await admin.from("waitlist").select("id,student_id,day").eq("teacher_id", teacherId).in("day", freeDays);
+          for (const w of wl ?? []) {
+            if (!okIds.has(w.student_id)) continue;
+            const f = free.find((x) => day(x.starts_at) === w.day)!;
+            messages.push({ to: w.student_id, title: "⏳ Dein Wartelisten-Tag: Termin frei!", body: `${fmtWhen(f.starts_at)} ist frei – schnell in der App anfragen.` });
+            await admin.from("waitlist").delete().eq("id", w.id);
+          }
+          const wlIds = new Set((wl ?? []).map((w) => w.student_id));
+          const [title, body] = kind === "slots_new"
+            ? (free.length === 1 ? ["🆕 Neuer Termin frei", `${fmtWhen(free[0].starts_at)} – jetzt in der App anfragen.`]
+              : ["🆕 Neue Termine frei", `${free.length} neue Termine (${fmtWhen(free[0].starts_at)} bis ${fmtWhen(free[free.length - 1].starts_at)}) – jetzt in der App anfragen.`])
+            : kind === "slot_freed" ? ["🟢 Termin wieder frei", `${fmtWhen(free[0].starts_at)} ist wieder frei – jetzt in der App anfragen.`]
+            : free.length === 1 ? ["📣 Noch frei", `${fmtWhen(free[0].starts_at)} ist noch frei – jetzt in der App anfragen.`]
+            : ["📣 Noch Fahrstunden frei", `${free.length} freie Termine (${fmtWhen(free[0].starts_at)} bis ${fmtWhen(free[free.length - 1].starts_at)}) – jetzt in der App anfragen.`];
+          for (const id of to) if (!wlIds.has(id)) messages.push({ to: id, title, body });
+        }
+      }
     };
 
     if (kind === "evening") {
@@ -194,7 +243,6 @@ Deno.serve(async (req) => {
       }
     } else if ((kind === "slots_new" || kind === "slots_remind" || kind === "slot_freed") && Array.isArray(ids) && ids.length && ids.length <= 300) {
       // Freie Termine an alle aktiven Schüler des Fahrlehrers melden (nur wenn der Fahrlehrer das eingeschaltet hat)
-      const nowIso = new Date().toISOString();
       let slotRows: { id: string; starts_at: string; teacher_id: string }[] = [];
       let skipStudent = "";
       if (kind === "slot_freed") {
@@ -210,47 +258,14 @@ Deno.serve(async (req) => {
         const { data: sl } = await admin.from("slots").select("id,starts_at,teacher_id").in("id", ids).eq("teacher_id", user.id);
         slotRows = sl ?? [];
       }
-      slotRows = slotRows.filter((x) => x.starts_at > nowIso);
-      const teacherId = slotRows[0]?.teacher_id;
-      const st = teacherId ? await teacherSettings(teacherId) as Record<string, unknown> | null : null;
-      const flag = kind === "slots_new" ? "notify_new_slots" : kind === "slot_freed" ? "notify_freed" : "notify_button";
-      // „Alle erinnern“ (slots_remind) drückt der Fahrlehrer selbst – dafür keine Einstellung nötig
-      const toAll = kind === "slots_remind" || !!st?.[flag];
-      if (teacherId && st && !st.booking_closed) {
-        // wirklich noch frei? (keine offene Anfrage/Buchung) und kein gesperrter Tag
-        const { data: act } = await admin.from("bookings").select("slot_id").in("slot_id", slotRows.map((x) => x.id)).in("status", ["requested", "offered", "confirmed"]);
-        const taken = new Set((act ?? []).map((x) => x.slot_id));
-        const { data: off } = await admin.from("time_off").select("from_day,to_day").eq("teacher_id", teacherId);
-        const day = (iso: string) => new Date(iso).toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" });
-        const free = slotRows.filter((x) => !taken.has(x.id) && !(off ?? []).some((o) => day(x.starts_at) >= o.from_day && day(x.starts_at) <= o.to_day))
-          .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
-        if (free.length) {
-          // aktive Schüler: freigeschaltet, nicht bestanden, Zugang nicht abgelaufen
-          const { data: studs } = await admin.from("profiles").select("id,valid_until").eq("teacher_id", teacherId).eq("role", "student").eq("status", "active");
-          const { data: passed } = await admin.from("exams").select("student_id").eq("kind", "praxis").eq("result", "passed");
-          const passedIds = new Set((passed ?? []).map((x) => x.student_id));
-          const cut = new Date(Date.now() - 28 * 86400000).toISOString().slice(0, 10);
-          const okIds = new Set((studs ?? []).filter((x) => !passedIds.has(x.id) && x.id !== skipStudent && !(x.valid_until && x.valid_until < cut)).map((x) => x.id));
-          const to = toAll ? [...okIds] : [];
-          // Warteliste: wer sich für einen dieser Tage eintragen hat, bekommt immer Bescheid (danach wird der Eintrag gelöscht)
-          const freeDays = [...new Set(free.map((x) => day(x.starts_at)))];
-          const { data: wl } = await admin.from("waitlist").select("id,student_id,day").eq("teacher_id", teacherId).in("day", freeDays);
-          for (const w of wl ?? []) {
-            if (!okIds.has(w.student_id)) continue;
-            const f = free.find((x) => day(x.starts_at) === w.day)!;
-            messages.push({ to: w.student_id, title: "⏳ Dein Wartelisten-Tag: Termin frei!", body: `${fmtWhen(f.starts_at)} ist frei – schnell in der App anfragen.` });
-            await admin.from("waitlist").delete().eq("id", w.id);
-          }
-          const wlIds = new Set((wl ?? []).map((w) => w.student_id));
-          const [title, body] = kind === "slots_new"
-            ? (free.length === 1 ? ["🆕 Neuer Termin frei", `${fmtWhen(free[0].starts_at)} – jetzt in der App anfragen.`]
-              : ["🆕 Neue Termine frei", `${free.length} neue Termine (${fmtWhen(free[0].starts_at)} bis ${fmtWhen(free[free.length - 1].starts_at)}) – jetzt in der App anfragen.`])
-            : kind === "slot_freed" ? ["🟢 Termin wieder frei", `${fmtWhen(free[0].starts_at)} ist wieder frei – jetzt in der App anfragen.`]
-            : free.length === 1 ? ["📣 Noch frei", `${fmtWhen(free[0].starts_at)} ist noch frei – jetzt in der App anfragen.`]
-            : ["📣 Noch Fahrstunden frei", `${free.length} freie Termine (${fmtWhen(free[0].starts_at)} bis ${fmtWhen(free[free.length - 1].starts_at)}) – jetzt in der App anfragen.`];
-          for (const id of to) if (!wlIds.has(id)) messages.push({ to: id, title, body });
-        }
-      }
+      await freeSlotMsgs(kind, slotRows, skipStudent);
+    } else if (kind === "released") {
+      // Geplante Freigabe ist fällig (Zeitplan jede Minute): einmal melden, je Fahrlehrer/in
+      const { data: due } = await admin.from("slots").update({ release_notified: true })
+        .lte("release_at", new Date().toISOString()).eq("release_notified", false).select("id,starts_at,teacher_id");
+      const byTeacher = new Map<string, { id: string; starts_at: string; teacher_id: string }[]>();
+      for (const x of due ?? []) { if (!byTeacher.has(x.teacher_id)) byTeacher.set(x.teacher_id, []); byTeacher.get(x.teacher_id)!.push(x); }
+      for (const rows of byTeacher.values()) await freeSlotMsgs("slots_new", rows.slice(0, 300), "");
     } else if (kind === "transferred" && Array.isArray(ids) && ids.length === 1) {
       // Übergabe ausgeführt: auslösen darf der bisherige oder (nach Bestätigung) der neue Fahrlehrer
       const { data: p } = await admin.from("profiles").select("*").eq("id", ids[0]).maybeSingle();

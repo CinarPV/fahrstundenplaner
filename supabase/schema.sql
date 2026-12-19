@@ -2706,3 +2706,88 @@ begin
 end $$;
 revoke all on function public.export_backups(text) from public;
 grant execute on function public.export_backups(text) to anon;
+
+-- ===== Paket 19.12.2026: 🕒 Freigabe planen (direkt · zu einem Zeitpunkt · nur speichern) =====
+-- release_at leer = freigegeben · Zeitpunkt = ab dann für Schüler/innen sichtbar · 9999-12-31 = nur gespeichert (ohne Zeitpunkt)
+alter table public.slots add column if not exists release_at timestamptz;
+alter table public.slots add column if not exists release_notified boolean not null default false;
+create index if not exists slots_release_idx on public.slots (release_at) where release_at is not null and not release_notified;
+
+-- Schüler-Kalender: noch nicht freigegebene Termine ausblenden (eigene Buchungen bleiben sichtbar)
+create or replace function public.get_calendar(p_from timestamptz, p_to timestamptz)
+returns table (slot_id uuid, starts_at timestamptz, duration_min int, status text, mine boolean, meeting_point text,
+               earlier_from timestamptz, note text, my_queue uuid, queue_pos int, queue_len int, queue_ok boolean)
+language sql stable security definer set search_path = public as $$
+  select s.id, s.starts_at, s.duration_min,
+         coalesce(b.status, 'free'),
+         coalesce(b.student_id = auth.uid(), false),
+         coalesce(b.meeting_point, s.meeting_point),
+         case when b.id is null and s.earlier_from < s.starts_at and not exists (
+           select 1 from slots o join bookings ob on ob.slot_id = o.id and ob.status in ('requested','confirmed','offered')
+           where o.teacher_id = s.teacher_id and o.id <> s.id and o.starts_at < s.starts_at
+             and o.starts_at + make_interval(mins => o.duration_min) > s.earlier_from
+         ) then s.earlier_from end,
+         case when b.id is null or b.student_id = auth.uid() then s.note end,
+         q.id,
+         case when q.id is not null then 1 + (select count(*) from bookings x where x.slot_id = s.id and x.status = 'queued' and x.created_at <= q.created_at)::int end,
+         (select count(*) from bookings x where x.slot_id = s.id and x.status = 'queued')::int,
+         b.status = 'requested' and b.student_id <> auth.uid() and q.id is null and queue_allowed(s.teacher_id, s.starts_at)
+           and not exists (select 1 from bookings x where x.slot_id = s.id and x.status = 'queued')
+  from slots s
+  left join bookings b on b.slot_id = s.id and b.status in ('requested','confirmed','offered')
+  left join bookings q on q.slot_id = s.id and q.status = 'queued' and q.student_id = auth.uid()
+  where s.starts_at >= p_from and s.starts_at < p_to
+    and s.teacher_id = my_teacher_id()
+    and (b.id is null or b.status = 'requested' or b.student_id = auth.uid())
+    and (b.id is not null or not is_time_off(s.teacher_id, s.starts_at))
+    and (b.id is not null or s.release_at is null or s.release_at <= now())
+    and is_active()
+  order by s.starts_at;
+$$;
+
+-- „Ausgebucht“-Zahlen: nur freigegebene Termine zählen
+create or replace function public.calendar_day_counts(p_from timestamptz, p_to timestamptz)
+returns table (day date, total int, taken int)
+language sql stable security definer set search_path = public as $$
+  select (s.starts_at at time zone 'Europe/Berlin')::date,
+         count(*)::int,
+         count(*) filter (where exists (select 1 from bookings b where b.slot_id = s.id and b.status in ('confirmed', 'offered')))::int
+  from slots s
+  where s.starts_at >= p_from and s.starts_at < p_to and s.starts_at > now()
+    and s.teacher_id = my_teacher_id()
+    and not is_time_off(s.teacher_id, s.starts_at)
+    and (s.release_at is null or s.release_at <= now())
+    and is_active()
+  group by 1 order by 1;
+$$;
+
+-- Schutz: Schüler/innen können noch nicht freigegebene Termine nicht anfragen (gilt für book_slot und queue_slot)
+create or replace function public.bookings_release_guard()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.student_id = auth.uid() and exists (select 1 from slots where id = new.slot_id and release_at > now()) then
+    raise exception 'Termin nicht gefunden';
+  end if;
+  return new;
+end $$;
+drop trigger if exists bookings_release_guard on public.bookings;
+create trigger bookings_release_guard before insert on public.bookings for each row execute function public.bookings_release_guard();
+
+-- Schüler-Hinweis: nächste geplante Freigabe (nur der Zeitpunkt, keine Termine)
+create or replace function public.next_planned_release()
+returns timestamptz language sql stable security definer set search_path = public as $$
+  select min(release_at) from slots
+  where teacher_id = my_teacher_id() and release_at > now() and release_at < '9999-01-01' and starts_at > now() and is_active();
+$$;
+grant execute on function public.next_planned_release() to authenticated;
+
+-- Jede Minute: fällige Freigaben an die Schüler/innen melden (notify „released“, nur wenn etwas fällig ist)
+select cron.schedule('fsp-release', '* * * * *', $cron$
+  select net.http_post(
+    url := 'https://bxyxickwkfzefuixijmt.supabase.co/functions/v1/notify',
+    headers := jsonb_build_object('Content-Type', 'application/json',
+      'Authorization', 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ4eXhpY2t3a2Z6ZWZ1aXhpam10Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTM0MDI0NjksImV4cCI6MjEwODk3ODQ2OX0.h78Sm2TqP8zsVt9D61ksN1UbWTXXKfcvtBt3ctxisT4',
+      'x-cron-secret', (select value from public.app_secrets where name = 'cron')),
+    body := '{"kind":"released"}'::jsonb)
+  where exists (select 1 from public.slots where release_at <= now() and not release_notified)
+$cron$);
