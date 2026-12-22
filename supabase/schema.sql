@@ -2819,3 +2819,61 @@ end $$;
 drop trigger if exists bookings_passed_guard on public.bookings;
 create trigger bookings_passed_guard before insert on public.bookings
   for each row execute function public.bookings_passed_guard();
+
+-- ===== Paket 22.12.2026: 🔔 Erinnerung 1 Std. und 5 Min. vor der geplanten Freigabe =====
+-- Merkt sich, welche Erinnerung schon verschickt wurde. Wird die Freigabe verschoben, gibt es für den neuen Zeitpunkt neue Erinnerungen.
+create table if not exists public.release_reminders (
+  teacher_id uuid not null references public.profiles(id) on delete cascade,
+  release_at timestamptz not null,
+  minutes smallint not null,
+  sent_at timestamptz not null default now(),
+  primary key (teacher_id, release_at, minutes)
+);
+alter table public.release_reminders enable row level security;   -- keine Regeln = nur der Server darf zugreifen
+revoke all on public.release_reminders from anon, authenticated;
+
+-- Welche Erinnerungen sind gerade fällig? Nur Freigaben mit mindestens einem wirklich freien Termin,
+-- nicht bei Buchungspause und nicht, wenn unter Einstellungen → Funktionen ausgeschaltet (Standard: an).
+-- Kleines Zeitfenster als Reserve, falls der Zeitplan mal eine Minute ausfällt (60–55 bzw. 5–2 Min. vorher).
+create or replace function public.due_release_reminders()
+returns table (teacher_id uuid, release_at timestamptz, minutes smallint)
+language sql stable security definer set search_path = public as $$
+  select distinct s.teacher_id, s.release_at, w.minutes
+  from slots s
+  join settings st on st.teacher_id = s.teacher_id
+  join (values (60::smallint, interval '55 minutes', interval '60 minutes'),
+               (5::smallint, interval '2 minutes', interval '5 minutes')) w(minutes, lo, hi)
+    on s.release_at > now() + w.lo and s.release_at <= now() + w.hi
+  where s.starts_at > s.release_at
+    and not coalesce(st.booking_closed, false)
+    and coalesce((st.features->>'release_reminder')::boolean, true)
+    and not is_time_off(s.teacher_id, s.starts_at)
+    and not exists (select 1 from bookings b where b.slot_id = s.id and b.status in ('requested', 'offered', 'confirmed'))
+    and not exists (select 1 from release_reminders r
+      where r.teacher_id = s.teacher_id and r.release_at = s.release_at and r.minutes = w.minutes);
+$$;
+
+-- Fällige Erinnerungen abholen und gleich als verschickt vermerken (dadurch nie doppelt)
+create or replace function public.claim_release_reminders()
+returns table (teacher_id uuid, release_at timestamptz, minutes smallint)
+language sql volatile security definer set search_path = public as $$
+  delete from release_reminders r where r.release_at < now() - interval '7 days';
+  insert into release_reminders as r (teacher_id, release_at, minutes)
+    select d.teacher_id, d.release_at, d.minutes from due_release_reminders() d
+    on conflict do nothing
+    returning r.teacher_id, r.release_at, r.minutes;
+$$;
+revoke all on function public.due_release_reminders() from public, anon, authenticated;
+revoke all on function public.claim_release_reminders() from public, anon, authenticated;
+grant execute on function public.claim_release_reminders() to service_role;
+
+-- Jede Minute prüfen (notify „release_reminder“, nur wenn etwas fällig ist)
+select cron.schedule('fsp-release-reminder', '* * * * *', $cron$
+  select net.http_post(
+    url := 'https://bxyxickwkfzefuixijmt.supabase.co/functions/v1/notify',
+    headers := jsonb_build_object('Content-Type', 'application/json',
+      'Authorization', 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ4eXhpY2t3a2Z6ZWZ1aXhpam10Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTM0MDI0NjksImV4cCI6MjEwODk3ODQ2OX0.h78Sm2TqP8zsVt9D61ksN1UbWTXXKfcvtBt3ctxisT4',
+      'x-cron-secret', (select value from public.app_secrets where name = 'cron')),
+    body := '{"kind":"release_reminder"}'::jsonb)
+  where exists (select 1 from public.due_release_reminders())
+$cron$);

@@ -73,7 +73,7 @@ Deno.serve(async (req) => {
     const { kind, ids, event, text } = await req.json();
     // „evening“ kommt vom nächtlichen Zeitplan (pg_cron) mit geheimem Schlüssel aus der Datenbank – sonst muss jemand angemeldet sein
     let user: { id: string } = { id: "" };
-    if (kind === "evening" || kind === "hour" || kind === "released") {
+    if (kind === "evening" || kind === "hour" || kind === "released" || kind === "release_reminder") {
       const { data: sec } = await admin.from("app_secrets").select("value").eq("name", "cron").maybeSingle();
       if (!sec || !sec.value || req.headers.get("x-cron-secret") !== sec.value) return json({ error: "Nicht erlaubt" }, 403);
     } else {
@@ -83,7 +83,8 @@ Deno.serve(async (req) => {
     }
     webpush.setVapidDetails(Deno.env.get("VAPID_SUBJECT")!, Deno.env.get("VAPID_PUBLIC_KEY")!, Deno.env.get("VAPID_PRIVATE_KEY")!);
 
-    const messages: { to: string; title: string; body: string }[] = [];
+    // ttl = wie lange (Sek.) die Mitteilung noch zugestellt werden darf, wenn das Handy gerade aus ist (Standard: 1 Tag)
+    const messages: { to: string; title: string; body: string; ttl?: number }[] = [];
     // Einstellungen je Fahrlehrer nur einmal laden (Treffpunkt, Anrede)
     const settingsCache = new Map<string, { meeting_point?: string; teacher_gender?: string; [k: string]: unknown } | null>();
     const teacherSettings = async (id: string) => {
@@ -271,6 +272,20 @@ Deno.serve(async (req) => {
       const byTeacher = new Map<string, { id: string; starts_at: string; teacher_id: string }[]>();
       for (const x of due ?? []) { if (!byTeacher.has(x.teacher_id)) byTeacher.set(x.teacher_id, []); byTeacher.get(x.teacher_id)!.push(x); }
       for (const rows of byTeacher.values()) await freeSlotMsgs("slots_new", rows.slice(0, 300), "");
+    } else if (kind === "release_reminder") {
+      // 1 Std. und 5 Min. vor der geplanten Freigabe: alle aktiven Schüler/innen erinnern (was fällig ist, entscheidet die Datenbank)
+      const { data: due, error } = await admin.rpc("claim_release_reminders");
+      if (error) throw new Error(error.message);
+      for (const d of (due ?? []) as { teacher_id: string; release_at: string; minutes: number }[]) {
+        const { data: studs } = await admin.from("profiles").select("id").eq("teacher_id", d.teacher_id).eq("role", "student").eq("status", "active");
+        const time = new Date(d.release_at).toLocaleTimeString("de-DE", { timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit" });
+        const [title, body] = d.minutes === 60
+          ? ["🕒 In 1 Stunde: neue Fahrstunden", `Um ${time} Uhr werden neue Fahrstunden freigegeben – dann in der App anfragen.`]
+          : ["⏰ In 5 Minuten: neue Fahrstunden", `Um ${time} Uhr werden neue Fahrstunden freigegeben – jetzt die App bereithalten.`];
+        // nach der Freigabe wäre die Erinnerung veraltet → dann nicht mehr zustellen
+        const ttl = Math.max(60, Math.round((new Date(d.release_at).getTime() - Date.now()) / 1000));
+        for (const s of studs ?? []) messages.push({ to: s.id, title, body, ttl });
+      }
     } else if (kind === "transferred" && Array.isArray(ids) && ids.length === 1) {
       // Übergabe ausgeführt: auslösen darf der bisherige oder (nach Bestätigung) der neue Fahrlehrer
       const { data: p } = await admin.from("profiles").select("*").eq("id", ids[0]).maybeSingle();
@@ -328,7 +343,7 @@ Deno.serve(async (req) => {
       for (const s of subs ?? []) {
         try {
           await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
-            JSON.stringify({ title: m.title, body: m.body }), { TTL: 60 * 60 * 24 });
+            JSON.stringify({ title: m.title, body: m.body }), { TTL: m.ttl ?? 60 * 60 * 24 });
           sent++;
         } catch (err) {
           const code = (err as { statusCode?: number }).statusCode;

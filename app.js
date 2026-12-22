@@ -702,6 +702,7 @@ const FEATURES = [
     ["auto_backup", "☁️ Nach jeder Änderung automatisch sichern", "Daten und Einstellungen werden ca. 30 Sek. nach dem Abhaken, Bestätigen, Eintragen usw. in der Cloud gesichert"],
     ["holidays", "🎉 Feiertage automatisch frei", "gesetzliche Feiertage deines Bundeslands stehen im Kalender, „Wiederholen“ überspringt sie und Schüler/innen sehen „Feiertag“. Termine an einem Feiertag kannst du trotzdem anlegen (die App fragt kurz nach)"],
     ["release_plan", "🕒 Freigabe planen", "beim „Termine freigeben“ fragen: ⚡ direkt freigeben, 🕒 zu einem Zeitpunkt (z. B. Freitag 19 Uhr) oder 💾 erst nur speichern. Bis zur Freigabe siehst nur du die Termine (🕒) und kannst sie noch ändern – freigegeben wird, was dann im Kalender steht"],
+    ["release_reminder", "🔔 Erinnerung vor der geplanten Freigabe", "Schüler/innen bekommen 1 Stunde und 5 Minuten vor dem geplanten Zeitpunkt eine Mitteilung: „Um 19:00 Uhr werden neue Fahrstunden freigegeben“"],
     ["undo", "↩️ „Rückgängig“ nach dem Löschen", "ein paar Sekunden lang (eigene Einträge, Theorie, Privates, freie Termine)"],
     ["moved", "📅 Fahrstunde auf einen anderen Tag legen (Fahrschulsystem)", "z. B. gefahren am 14.01., eingetragen am 10.01. – steht dann am 10.01., lila mit „ursprünglich gefahren 14.01.“", false],
   ]],
