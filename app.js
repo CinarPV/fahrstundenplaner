@@ -2570,6 +2570,52 @@ const movedToday = (p, day) => (feat("moved") ? p.moved || [] : []).filter((m) =
   node: el("div", { class: "tr tap-row moved-in", onclick: rowTap(m.open) },
     el("div", { class: "tr-head" }, el("b", { class: "tr-time" }, fmtTime(m.start)), el("span", { class: "tr-name" }, m.name), el("span", { class: "tr-pill" }, `${m.dur} Min.`), el("span", { class: "tr-icon", "aria-hidden": "true" }, "›")),
     el("div", { class: "moved-real" }, `🚗 Ursprünglich gefahren: ${fmtDayStr(dateInput(m.start))}, ${fmtTime(m.start)} Uhr`)) }));
+// ===== Prüfungen zählen: Versuch = 1 + frühere Prüfungen derselben Art, bei denen ein Ergebnis eingetragen ist =====
+const examsBefore = (list, kind, at, id) => list.filter((x) => x.kind === kind && x.result && x.id !== id && new Date(x.exam_at).getTime() < new Date(at).getTime());
+const examTry = (list, e) => 1 + examsBefore(list, e.kind, e.exam_at, e.id).length;
+const tryText = (nr) => (nr > 1 ? ` · 🔁 ${nr}. Versuch` : "");
+const nameKey = (n) => (n || "").trim().toLowerCase();
+// Einträge ohne App in dieselbe Form bringen wie die Tabelle „exams“
+const ownAsExam = (x) => ({ id: x.id, kind: "praxis", exam_at: x.starts_at, result: x.exam_result });
+const loadOwnExams = async () => (await sb.from("own_entries").select("id,student_name,starts_at,exam_result").eq("teacher_id", state.profile.id).eq("kind", "exam").order("starts_at")).data || [];
+// Für „Heute“ und Kalender: jeder Prüfung ihre Versuchsnummer (_nr) geben
+async function markTries(exams, own) {
+  const ownEx = (own || []).filter((x) => x.kind === "exam"), ids = [...new Set((exams || []).map((e) => e.student_id))];
+  const [a, b] = await Promise.all([
+    ids.length ? sb.from("exams").select("id,student_id,kind,exam_at,result").in("student_id", ids).then((q) => q.data || []) : [],
+    ownEx.length ? loadOwnExams() : [],
+  ]);
+  for (const e of exams || []) e._nr = examTry(a.filter((x) => x.student_id === e.student_id), e);
+  for (const x of ownEx) x._nr = examTry(b.filter((y) => nameKey(y.student_name) === nameKey(x.student_name)).map(ownAsExam), ownAsExam(x));
+}
+// Zweite Zeile in „Heute“ (neben dem Namen wäre am Handy kein Platz)
+const tryLine = (nr) => (nr > 1 ? el("div", { class: "tr-foot small" }, `🔁 Wiederholung · ${nr}. Versuch`) : null);
+// Ergebnis-Schildchen für „Heute“: bestanden / nicht bestanden / Ergebnis fehlt noch / Prüfung
+function examPill(result, at, dur, label) {
+  if (result === "passed") return el("span", { class: "tr-pill ok" }, "🎉 Bestanden");
+  if (result === "failed") return el("span", { class: "tr-pill no" }, "✗ Nicht bestanden");
+  if (addMin(at, dur || 55).getTime() < Date.now()) return el("span", { class: "tr-pill over" }, "Ergebnis eintragen");
+  return el("span", { class: "tr-pill" }, label);
+}
+// Hinweis beim Eintragen: Wiederholungsprüfung, wievielter Versuch, bisherige Ergebnisse
+function examHistoryNotice(list, kind, at) {
+  const done = examsBefore(list, kind, at).sort((a, b) => new Date(a.exam_at) - new Date(b.exam_at));
+  if (!done.length) return [];
+  const won = done.find((x) => x.result === "passed");
+  return [el("div", { class: "notice", style: "margin:8px 0" },
+    el("b", {}, won ? `🎉 ${EXAM_KIND[kind]} am ${fmtDate(won.exam_at)} schon bestanden` : `🔁 ${kind === "schalt" ? "Wiederholung Schaltkompetenz-Test" : "Wiederholungsprüfung"} – ${done.length + 1}. Versuch`),
+    el("div", { class: "small" }, `Bisher ${done.length}× gemacht: ` + done.map((x) => `${fmtDate(x.exam_at)} ${x.result === "passed" ? "bestanden" : "nicht bestanden"}`).join(" · ")))];
+}
+// Zählung je Prüfungsart: gemacht (= mit Ergebnis), bestanden, nicht bestanden, ohne Ergebnis
+function examCountLines(list) {
+  return ["praxis", "schalt", "theorie"].map((k) => {
+    const all = list.filter((e) => e.kind === k), n = (v) => all.filter((e) => e.result === v).length;
+    if (!all.length) return null;
+    const open = all.filter((e) => !e.result).length;
+    return el("div", {}, el("b", {}, `${EXAM_ICON[k]} ${EXAM_KIND[k]}: ${all.length - open}× gemacht`),
+      ` · ${n("passed")}× bestanden · ${n("failed")}× nicht bestanden` + (open ? ` · ${open}× offen/geplant` : ""));
+  });
+}
 // Prüfungsergebnis bei Schüler/innen ohne App
 const ownExamRes = (x) => (x.exam_result === "passed" ? "🎉 bestanden" : x.exam_result === "failed" ? "✗ nicht bestanden" : "");
 const ownLabel = (x) => (x.kind === "exam" ? "🎓 Prüfung" : typeLabel(x.lesson_type));
@@ -2718,7 +2764,7 @@ const plannedExtras = (p) => (p.blocks || []).map((x) => ({ at: x.starts_at,
       ? el("button", { class: "slot moved-away", onclick: (ev) => { ev.stopPropagation(); openPlanned("own", x); } }, `→ ${x.student_name} · ${fmtTime(x.starts_at)} – liegt am ${fmtDayStr(x.booked_on)}`)
       : x.kind === "exam"
       ? el("button", { class: "slot exam", onclick: (ev) => { ev.stopPropagation(); openPlanned("own", x); } },
-          slotHead(`🎓 ${fmtRange(x.starts_at, x.duration_min)}`, ownExamRes(x) || "Prüfung"), x.student_name, feat("notes") ? noteIcon(x.note, `📝 ${x.student_name}`, () => openPlanned("own", x)) : null)
+          slotHead(`🎓 ${fmtRange(x.starts_at, x.duration_min)}`, ownExamRes(x) || "Prüfung"), x.student_name + tryText(x._nr), feat("notes") ? noteIcon(x.note, `📝 ${x.student_name}`, () => openPlanned("own", x)) : null)
       : el("button", { class: "slot " + (x.done ? "done" : "confirmed"), onclick: (ev) => { ev.stopPropagation(); openPlanned("own", x); } },
           slotHead(fmtRange(x.starts_at, x.duration_min), x.done ? "gefahren" : "bestätigt"),
           (x.done ? `✓ ${x.duration_min} Min. ${LESSON_ICON[x.lesson_type] || ""} · ` : "") + x.student_name, movedChip(x.booked_on, x.starts_at, true), feat("notes") ? noteIcon(x.note, `📝 ${x.student_name}`, () => openPlanned("own", x)) : null) })));
@@ -2736,7 +2782,7 @@ const plannedToday = (p, day) => (p.blocks || []).filter((x) => sameDay(new Date
       return { at: x.starts_at, node: el("div", { class: "tr tap-row moved-away", onclick: rowTap(() => openPlanned("own", x)) },
         el("div", { class: "tr-head" }, el("span", { class: "tr-time" }, fmtTime(x.starts_at)), el("span", { class: "tr-name" }, `→ ${x.student_name} – liegt am ${fmtDayStr(x.booked_on)}`), el("span", { class: "tr-icon", "aria-hidden": "true" }, "›"))) };
     const name = [el("span", { class: "tr-name" }, (x.kind === "exam" ? "🎓 " : "") + x.student_name), feat("notes") ? noteIcon(x.note, `📝 ${x.student_name}`, () => openPlanned("own", x)) : null];
-    if (x.kind === "exam") return { at: x.starts_at, node: el("div", { class: "tr tap-row exam", onclick: rowTap(() => openPlanned("own", x)) }, el("div", { class: "tr-head" }, el("b", { class: "tr-time" }, fmtTime(x.starts_at)), name, el("span", { class: "tr-pill" }, ownExamRes(x) || "Prüfung"))) };
+    if (x.kind === "exam") return { at: x.starts_at, node: el("div", { class: "tr tap-row exam" + (x.exam_result ? " " + x.exam_result : ""), onclick: rowTap(() => openPlanned("own", x)) }, el("div", { class: "tr-head" }, el("b", { class: "tr-time" }, fmtTime(x.starts_at)), name, examPill(x.exam_result, x.starts_at, x.duration_min, "Prüfung")), tryLine(x._nr)) };
     const phase = x.done ? "done" : now >= start && now < end ? "live" : now >= end ? "over" : "next";
     const canTick = !x.done && now >= start - 45 * 60000;
     return { at: x.starts_at, node: el("div", { class: "tr tap-row " + phase, onclick: rowTap(() => openPlanned("own", x)) }, el("div", { class: "tr-head" }, el("b", { class: "tr-time" }, fmtTime(x.starts_at)), name,
@@ -3076,6 +3122,7 @@ async function adminToday() {
     loadPlanned(from, to),
   ]);
   if (error) throw error;
+  await markTries(exams, planned.own);
   // Steht an diesem Tag irgendetwas? (Fahrstunde, freier Termin, Prüfung, eigener Eintrag, privater Termin, Theorie, verlegt)
   const hasEntry = (d) => (slots || []).some((s) => sameDay(new Date(s.starts_at), d))
     || (exams || []).some((e) => sameDay(new Date(e.exam_at), d))
@@ -3252,9 +3299,10 @@ async function adminToday() {
       phase === "done" || phase === "nothere" ? null : el("div", { class: "tr-foot" }, cancelBtn, lateBtn, meetLine),
       s.note ? el("div", { class: "tr-foot small slot-note" }, "📝 " + s.note) : null);
   };
-  const examRow = (e) => el("div", { class: "tr tap-row exam", onclick: rowTap(() => openExamModal(e.profiles ? { ...e.profiles, id: e.student_id } : { id: e.student_id })) },
+  const examRow = (e) => el("div", { class: "tr tap-row exam" + (e.result ? " " + e.result : ""), onclick: rowTap(() => openExamModal(e.profiles ? { ...e.profiles, id: e.student_id } : { id: e.student_id })) },
     el("div", { class: "tr-head" }, el("b", { class: "tr-time" }, fmtTime(e.exam_at)),
-      el("span", { class: "tr-name" }, `${EXAM_ICON[e.kind] || "🎓"} ` + fullName(e.profiles || {})), el("span", { class: "tr-pill" }, e.kind === "schalt" ? "Schalt-Test" : "Prüfung")),
+      el("span", { class: "tr-name" }, `${EXAM_ICON[e.kind] || "🎓"} ` + fullName(e.profiles || {})), examPill(e.result, e.exam_at, e.duration_min, e.kind === "schalt" ? "Schalt-Test" : "Prüfung")),
+    tryLine(e._nr),
     e.meeting_point ? el("a", { class: "tr-meet", href: mapsLink(e.meeting_point), target: "_blank", rel: "noopener" }, "📍 " + e.meeting_point) : null);
 
   const days = [];
@@ -3355,9 +3403,10 @@ async function adminCalendar() {
   const planned = await loadPlanned(from, to);
   const { data: weekExams } = await sb.from("exams").select("id,kind,exam_at,duration_min,result,student_id,profiles(id,first_name,last_name,phone)")
     .gte("exam_at", from.toISOString()).lt("exam_at", to.toISOString()).order("exam_at");
+  await markTries(weekExams, planned.own);
   const examExtras = (weekExams || []).map((e) => ({ at: e.exam_at,
     node: el("button", { class: "slot exam", onclick: (ev) => { ev.stopPropagation(); openExamModal(e.profiles || { id: e.student_id }); } },
-      slotHead(`${EXAM_ICON[e.kind] || "🎓"} ${fmtRange(e.exam_at, e.duration_min || 55)}`, e.kind === "schalt" ? "Schalt-Test" : "Prüfung"), fullName(e.profiles),
+      slotHead(`${EXAM_ICON[e.kind] || "🎓"} ${fmtRange(e.exam_at, e.duration_min || 55)}`, e.kind === "schalt" ? "Schalt-Test" : "Prüfung"), fullName(e.profiles) + tryText(e._nr),
       e.result ? el("div", {}, e.result === "passed" ? "🎉 Bestanden" : "✗ Nicht bestanden") : null) }));
 
   const grid = weekGrid(slots, (s) => {
@@ -3412,7 +3461,8 @@ async function adminCalendar() {
 
 // Bereits Gefahrenes nachtragen: Fahrstunde (alle Arten, bei B197 auch Schaltstunde/-test) oder Prüfung mit Ergebnis.
 // Legt einen vergangenen Termin an und hakt ihn sofort ab – ohne Mitteilung an den Schüler.
-async function openBackfill(preStudent) {
+// sickFirst = gleich „🤒 War krank“ vorwählen: geplante Fahrstunde, die wegen Krankheit ausgefallen ist
+async function openBackfill(preStudent, sickFirst = false) {
   const pn = payNoteFields();
   const bookedOn = el("input", { type: "date" });
   const bookedBox = el("details", { class: "fold" }, el("summary", {}, "📅 Auf einen anderen Tag legen? (im System eingetragen, optional)"),
@@ -3446,17 +3496,44 @@ async function openBackfill(preStudent) {
       return el("label", { class: "check" }, r, t);
     }));
   const DEF = { schaltpruefung: 15, exam: 55 };
+  let sick = sickFirst;
+  const silent = sickSilentBox();
+  const sickRow = el("div", { class: "tabs type-tabs" });
+  const durLabel = el("label", {});
+  const past = el("div", {});
+  let pastRun = 0;
+  const paintPast = async () => {
+    const run = ++pastRun, w = who.value, name = w === "own:" ? newName.value : w.slice(4);
+    const isExam = !sick && (type === "exam" || (type === "schaltpruefung" && !w.startsWith("own:")));
+    const list = !isExam || !w ? [] : w.startsWith("own:") ? (await loadOwnExams()).filter((x) => nameKey(x.student_name) === nameKey(name)).map(ownAsExam)
+      : (await sb.from("exams").select("id,kind,exam_at,result").eq("student_id", w)).data || [];
+    if (run !== pastRun) return;
+    const at = fromInputs(date.value, time.value);
+    past.replaceChildren(...(isNaN(at) ? [] : examHistoryNotice(list, type === "schaltpruefung" ? "schalt" : "praxis", at)));
+  };
   const paintTypes = () => {
-    const list = Object.keys(LESSON_TYPES).concat("exam");
-    if (!list.includes(type)) type = "normal";
+    const list = Object.keys(LESSON_TYPES).filter((t) => !sick || t !== "schaltpruefung").concat(sick ? [] : "exam");
+    if (!list.includes(type)) { type = "normal"; dur.set(state.settings.default_duration || 90); }
+    result.hidden = type !== "exam" && type !== "schaltpruefung";
+    sickRow.replaceChildren(...[[false, "🚗 Gefahren / Prüfung"], [true, "🤒 War krank"]].map(([v, t]) => el("button", { type: "button", class: "tab" + (v === sick ? " active" : ""),
+      onclick: () => { sick = v; paintTypes(); } }, t)));
+    // Krankmeldung gibt es nur bei Schüler/innen mit App
+    who.querySelector('optgroup[label="Ohne App"]').disabled = sick;
+    if (sick && who.value.startsWith("own:")) { who.value = ""; newName.hidden = true; }
+    silent.node.hidden = !sick;
+    bookedBox.hidden = sick;
+    durLabel.textContent = sick ? "Dauer (geplante Minuten)" : "Dauer (gefahrene Minuten)";
+    btn.textContent = sick ? "🤒 Krank eintragen" : "✓ Nachtragen";
+    paintPast();
     typeRow.replaceChildren(...list.map((t) => el("button", {
       type: "button", class: "tab" + (t === type ? " active" : ""),
       onclick: () => { type = t; dur.set(DEF[t] || state.settings.default_duration || 90); result.hidden = t !== "exam" && t !== "schaltpruefung"; paintTypes(); },
     }, t === "exam" ? "🎓 Prüfung" : typeLabel(t))));
   };
+  const btn = el("button", { class: "btn ok" });
   who.addEventListener("change", paintTypes);
+  [date, time, newName].forEach((i) => i.addEventListener("change", paintPast));
   paintTypes();
-  const btn = el("button", { class: "btn ok" }, "✓ Nachtragen");
   const log = el("div", { class: "retro-log" });
   btn.onclick = () => busy(btn, async () => {
     let okMsg = "";
@@ -3467,12 +3544,36 @@ async function openBackfill(preStudent) {
     let start = fromInputs(date.value, time.value);
     if (isNaN(start)) throw new Error("Bitte Datum und Uhrzeit angeben");
     if (start.getTime() > Date.now()) throw new Error("Das liegt in der Zukunft – künftige Termine bitte über „➕ Anlegen“ eintragen.");
+    if (sick) {
+      if (!st) throw new Error("Krank eintragen geht nur bei Schüler/innen mit App");
+      // Steht die Fahrstunde schon im Kalender? Dann dort ändern, sonst gäbe es sie doppelt
+      const from = start.getTime(), to = from + dur.value * 60000;
+      const { data: near, error: eN } = await sb.from("bookings").select("status,slots!inner(starts_at,duration_min)").eq("student_id", st.id)
+        .gte("slots.starts_at", new Date(from - 12 * 3600000).toISOString()).lt("slots.starts_at", new Date(to).toISOString());
+      if (eN) throw eN;
+      const dup = (near || []).find((b) => b.slots && (["confirmed", "offered", "requested"].includes(b.status) || (NOT_HELD_ICON[b.status] && b.status !== "cancelled_teacher"))
+        && addMin(b.slots.starts_at, b.slots.duration_min).getTime() > from);
+      if (dup) throw new Error(`${fullName(st)} hat um ${fmtTime(dup.slots.starts_at)} Uhr schon eine Fahrstunde im Kalender (${STATUS_TEXT[dup.status]}). Bitte dort antippen und ändern.`);
+      const { data: slot, error } = await sb.from("slots").insert({ starts_at: start.toISOString(), duration_min: dur.value }).select("id").single();
+      if (error) throw error;
+      const attest = silent.attest();
+      const { error: e2 } = await sb.from("bookings").insert({ slot_id: slot.id, student_id: st.id, status: "sick", cancel_reason: "Krank", late_cancel: !attest,
+        sick_hidden: true, sick_paid: attest && sickPayOn(), lesson_type: type, decided_at: new Date().toISOString(), no_pay: pn.noPay(), teacher_note: pn.note() });
+      if (e2) { await sb.from("slots").delete().eq("id", slot.id); throw e2; }
+      const msg = `🤒 Krank · ${fullName(st)} · ${fmtDay(start.toISOString())} ${fmtRange(start.toISOString(), dur.value)} Uhr${attest ? "" : " · Fehlstunde"}`;
+      toast("Nachgetragen: " + msg);
+      pn.reset();
+      log.prepend(el("div", { class: "list-item small" }, "✓ " + msg));
+      state.renderOnClose = true;
+      return;
+    }
     if (type !== "exam" && type !== "schaltpruefung") { const at = await avoidOverlapOne(start, dur, null, date, time); if (!at) return; start = at; }
     if (isOwn) {
       // Schüler/in ohne App: eigener Eintrag, gleich als gefahren abgehakt
       const isExam = type === "exam";
       const { error } = await sb.from("own_entries").insert({ teacher_id: state.profile.id, kind: isExam ? "exam" : "lesson", lesson_type: isExam ? null : type,
-        student_name: ownName, starts_at: start.toISOString(), duration_min: dur.value, done: true, no_pay: pn.noPay(), note: pn.note(), ...(bookedVal(start) ? { booked_on: bookedVal(start) } : {}) });
+        student_name: ownName, starts_at: start.toISOString(), duration_min: dur.value, done: true, no_pay: pn.noPay(), note: pn.note(), ...(bookedVal(start) ? { booked_on: bookedVal(start) } : {}),
+        ...(isExam ? { exam_result: result.querySelector("input:checked").value || null } : {}) });
       if (error) throw error;
       okMsg = `${isExam ? "Prüfung" : LESSON_TYPES[type]} · ${ownName} (ohne App) · ${fmtDay(start.toISOString())} ${fmtTime(start.toISOString())} Uhr · ${dur.value} Min.`;
       if (who.value === "own:") {   // neuer Name: in die Liste aufnehmen und gleich auswählen
@@ -3498,17 +3599,19 @@ async function openBackfill(preStudent) {
     // Fenster bleibt offen: gleich die nächste Fahrstunde eintragen (Schüler, Art und Dauer bleiben stehen)
     toast("Nachgetragen: " + okMsg + (pn.noPay() ? " · unbezahlt" : "") + (bookedVal(start) ? ` · im System am ${fmtDayStr(bookedVal(start))}` : ""));
     pn.reset(); bookedOn.value = ""; bookedBox.open = false;
+    paintPast();
     log.prepend(el("div", { class: "list-item small" }, "✓ " + okMsg));
     state.renderOnClose = true;   // Kalender/Kontrolle werden beim Schließen aktualisiert
     const next = new Date(start.getTime() + dur.value * 60000);   // Vorschlag: direkt im Anschluss
     if (next.getTime() < Date.now()) time.value = timeInput(next);   // Datum bleibt, nur die Uhrzeit rückt vor
   });
-  openModal("✍️ Gefahrenes nachtragen",
-    el("p", { class: "muted small" }, "Für Fahrten, die schon stattgefunden haben (z. B. vergessen einzutragen). Wird sofort als gefahren abgehakt – der/die Schüler/in bekommt keine Mitteilung."),
+  openModal("✍️ Nachtragen",
+    el("p", { class: "muted small" }, "Für Fahrstunden, die schon vorbei sind (z. B. vergessen einzutragen): gefahren – oder geplant, aber der/die Schüler/in war krank. Es geht keine Mitteilung raus."),
+    el("label", {}, "Was war los?"), sickRow, silent.node,
     el("label", {}, "Schüler/in"), who, newName,
-    el("label", {}, "Was?"), typeRow, result,
+    el("label", {}, "Was?"), typeRow, result, past,
     el("div", { class: "row" }, el("div", {}, el("label", {}, "Datum"), date), el("div", {}, el("label", {}, "Beginn"), time)),
-    el("label", {}, "Dauer (gefahrene Minuten)"), dur.node,
+    durLabel, dur.node,
     pn.node, feat("moved") ? bookedBox : null,
     el("div", { class: "actions" }, btn, el("button", { class: "btn ghost", onclick: closeModal }, "Fertig")),
     log);
@@ -3725,7 +3828,27 @@ function newSlotForm(opts = {}) {
     examDurLabel.textContent = `Dauer (Standard: ${EXAM_DUR[k]} Min.)`;
     refresh && refresh();
   }
-  const examBox = el("div", { hidden: true },
+  // Frühere Prüfungen des/der gewählten Schüler/in: Wiederholungsprüfung automatisch erkennen
+  const examPast = el("div", {}), ownPast = el("div", {});
+  const pastCache = new Map();
+  const pastOf = (key, load) => { if (!pastCache.has(key)) pastCache.set(key, load().catch(() => [])); return pastCache.get(key); };
+  let pastRun = 0;
+  async function paintPast() {
+    const run = ++pastRun;
+    let into = null, list = [], kind = "praxis", time = null;
+    if (mode === "exam" && student) {
+      const id = student.id; into = examPast; kind = examKind.value; time = examTime.value;
+      list = await pastOf(id, async () => (await sb.from("exams").select("id,kind,exam_at,result").eq("student_id", id)).data || []);
+    } else if (mode === "own" && ownType === "exam" && nameKey(ownName.value)) {
+      into = ownPast; time = ownTime.value;
+      list = (await pastOf("own", loadOwnExams)).filter((x) => nameKey(x.student_name) === nameKey(ownName.value)).map(ownAsExam);
+    }
+    if (run !== pastRun) return;   // inzwischen wurde etwas anderes gewählt
+    examPast.replaceChildren(); ownPast.replaceChildren();
+    const at = fromInputs(date.value, time || "12:00");
+    if (into && !isNaN(at)) into.replaceChildren(...examHistoryNotice(list, kind, at));
+  }
+  const examBox = el("div", { hidden: true }, examPast,
     el("label", {}, "Welche Prüfung?"), el("div", { class: "tabs type-tabs" }, examKindBtns),
     el("label", {}, "Beginn"), examTime,
     examDurLabel, examDur.node,
@@ -3854,7 +3977,7 @@ function newSlotForm(opts = {}) {
   const pnOwn = payNoteFields(true, "", true);
   const ownBox = el("div", { hidden: true },
     el("div", { class: "notice", style: "margin:0 0 8px" }, "Für Schüler, die die App nicht nutzen. Der Eintrag steht nur in deinem Kalender, zählt aber in Kontrolle und Lohnberechnung. Für andere Schüler/innen ist diese Zeit nicht mehr buchbar."),
-    el("label", {}, "Name"), ownName, ownNames, el("label", {}, "Was?"), ownTypeRow,
+    el("label", {}, "Name"), ownName, ownNames, el("label", {}, "Was?"), ownTypeRow, ownPast,
     el("label", {}, "Beginn"), ownTime, el("label", {}, "Dauer"), ownDur.node, el("label", {}, "Notiz (nur für dich)"), ownNote, pnOwn.node);
   // Zeit blockieren: Beginn, Dauer, Begründung (nur für den Fahrlehrer sichtbar)
   const blkTime = el("input", { type: "time", value: "12:00", step: 300 });
@@ -3991,6 +4114,7 @@ function newSlotForm(opts = {}) {
   function refresh() {
     renderStudents();
     renderCal();
+    paintPast();
     const vacN = mode === "vacation" ? pickDays().length : 0;
     btn.textContent = mode === "block" ? "📌 Privaten Termin speichern" : mode === "vacation" ? (vacN ? `🏖️ ${vacN} Tag${vacN === 1 ? "" : "e"} sperren` : "🏖️ Tage sperren") : mode === "theory" ? "📚 Theorie anlegen" : mode === "own" ? "👤 Eintragen" : mode === "exam" ? (student ? `${EXAM_ICON[examKind.value]} ${EXAM_KIND[examKind.value]} für ${fullName(student)} eintragen` : "Schüler wählen …")
       : mode === "assign" ? (student ? (how.offer() ? `📨 ${student.first_name || fullName(student)} anbieten` : `Für ${fullName(student)} fest eintragen`) : "Schüler wählen …") : "Termine freigeben";
@@ -4026,6 +4150,7 @@ function newSlotForm(opts = {}) {
   }
   [date, until].forEach((i) => i.addEventListener("input", refresh));
   date.addEventListener("input", () => { if (!repeat.checked) { days.clear(); days.add(weekdayIndex(fromInputs(date.value, "00:00"))); } });
+  ownName.addEventListener("input", paintPast);
   // Uhrzeit gleich auf die nächste freie Lücke stellen (änderbar); von Hand geänderte Felder bleiben
   const touched = new Set();
   [examTime, thTime, ownTime, blkTime].forEach((i) => i.addEventListener("input", () => touched.add(i)));
@@ -5357,7 +5482,8 @@ function openAddMenu() {
       item("🚗", "Fahrstunde / Prüfung / Theorie", "auch Urlaub", () => openSlotForm(day)),
       item("📌", "Privater Termin", "z. B. Zahnarzt, Elternsprechtag – nur für dich", () => openSlotForm(day, null, null, "block")),
       item("✍️", "Gefahrenes nachtragen", "schon gefahrene Fahrstunde", () => openBackfill()),
-      item("🤒", "Krank / Urlaub", "Fahrstunden absagen, Schüler/innen benachrichtigen", () => openSick()),
+      item("🤧", "Schüler/in war krank", "geplante Fahrstunde nachträglich als krank eintragen", () => openBackfill(null, true)),
+      item("🤒", "Krank / Urlaub (ich selbst)", "Fahrstunden absagen, Schüler/innen benachrichtigen", () => openSick()),
       item("🏖️", "Tage sperren", "an diesen Tagen keine Anfragen", () => openTimeOff()),
       feat("remind") ? item("📣", "Freie Stunden melden", "alle Schüler/innen per Mitteilung erinnern", () => busy(el("button"), remindAllFree)) : null));
 }
@@ -5834,8 +5960,7 @@ function ownStats(list) {
   const exams = list.filter((x) => x.kind === "exam");
   return el("div", { class: "card", style: "padding:10px 14px" },
     el("b", {}, `🚗 ${done.length} Fahrstunde${done.length === 1 ? "" : "n"} · ${fmtMinutes(done.reduce((n, x) => n + x.duration_min, 0))}`),
-    exams.length ? el("div", { style: "margin-top:4px" }, el("b", {}, `🎓 Prüfungen: ${exams.length}`),
-      ` · ${exams.filter((x) => x.exam_result === "passed").length}× bestanden · ${exams.filter((x) => x.exam_result === "failed").length}× nicht bestanden`,
+    exams.length ? el("div", { style: "margin-top:4px" }, examCountLines(exams.map(ownAsExam)),
       el("div", { class: "small", style: "margin-top:4px" }, exams.map((x) => `🎓 ${fmtDay(x.starts_at)}: ${ownExamRes(x).replace(/^\S+ /, "") || "offen"}`).join(" · "))) : null);
 }
 // Schüler ohne App: aus den eigenen Einträgen, nach Namen zusammengefasst
@@ -6027,11 +6152,9 @@ async function openStudentById(id) {
 
 // Kurzübersicht: wie viele Prüfungen, wann, bestanden oder nicht
 function examSummary(exams) {
-  const done = exams.filter((e) => e.result);
   if (!exams.length) return null;
   return el("div", { class: "card", style: "padding:10px 14px" },
-    el("b", {}, `🎓 Prüfungen: ${exams.length}`),
-    ` · ${done.filter((e) => e.result === "passed").length}× bestanden · ${done.filter((e) => e.result === "failed").length}× nicht bestanden`,
+    examCountLines(exams),
     el("div", { class: "small", style: "margin-top:4px" }, exams.map((e) => `${EXAM_ICON[e.kind] || "🎓"} ${fmtDay(e.exam_at)}: ${e.result === "passed" ? "bestanden" : e.result === "failed" ? "nicht bestanden" : "offen"}`).join(" · ")));
 }
 
@@ -6109,7 +6232,7 @@ async function openStudent(st) {
     el("div", { class: "done-row" }, studentTags(st)),
     lastLessonBox(rows),
     el("div", { class: "quick-row" },
-      qb("add", "✍️", "Nachtragen", "schon gefahren", () => openBackfill(st)),
+      qb("add", "✍️", "Nachtragen", "gefahren oder krank", () => openBackfill(st)),
       qb("exam", "🎓", "Prüfung", "Termin & Ergebnis", () => revealAndScroll(document.querySelector("dialog .exam-card"), "start")),
       qb("cal", "📈", "Ausbildung", "Ausbildungsstand", () => { state.trainingStudent = st.id; closeModal(); setTimeout(() => goTab("training"), 50); }),
       wa ? qb("wa", "💬", "WhatsApp", "Nachricht schreiben", () => window.open(`https://wa.me/${wa}?text=${encodeURIComponent(`Hallo ${st.first_name || ""},\n`)}`, "_blank", "noopener"))
@@ -7763,8 +7886,8 @@ async function examCard(student, editable) {
       toast(result === "passed" ? (e.kind === "praxis" ? "🎉 Bestanden! Der Zugang läuft jetzt noch 6 Wochen, danach wird er gesperrt." : "🎉 Bestanden eingetragen!") : result === "failed" ? "Nicht bestanden – trag gleich den nächsten Termin ein." : "Ergebnis zurückgesetzt.");
       draw();
     };
-    const row = (e, i) => {
-      const nr = exams.filter((x, j) => x.kind === e.kind && j <= i).length;
+    const row = (e) => {
+      const nr = examTry(exams, e);
       const future = new Date(e.exam_at).getTime() > Date.now();
       const del = el("button", { type: "button", class: "btn small ghost", onclick: async () => {
         if (!confirm("Diesen Prüfungstermin löschen?")) return;
@@ -7774,7 +7897,7 @@ async function examCard(student, editable) {
       } }, "Löschen");
       return el("div", { class: "list-item" + (e.result === "passed" ? " exam-passed" : "") },
         el("div", { class: "head" },
-          el("div", {}, el("b", {}, `${EXAM_ICON[e.kind] || "🎓"} ${EXAM_KIND[e.kind]}${nr > 1 ? ` (${nr}. Versuch)` : ""}`),
+          el("div", {}, el("b", {}, `${EXAM_ICON[e.kind] || "🎓"} ${EXAM_KIND[e.kind]}${tryText(nr)}`),
             el("div", {}, `${fmtDate(e.exam_at)} · ${fmtRange(e.exam_at, e.duration_min || 55)} Uhr (${e.duration_min || 55} Min.)`)),
           e.result === "passed" ? el("span", { class: "badge confirmed" }, "🎉 Bestanden")
             : e.result === "failed" ? el("span", { class: "badge rejected" }, "Nicht bestanden")
@@ -7826,7 +7949,7 @@ async function examCard(student, editable) {
     box.hidden = false;
     box.replaceChildren(el("div", {},
       el("h3", {}, editable ? "🎓 Prüfungen" : "🎓 Meine Prüfungen"),
-      exams.length ? exams.map(row) : el("p", { class: "muted small" }, "Noch kein Prüfungstermin eingetragen."),
+      exams.length ? exams.map((e) => row(e)) : el("p", { class: "muted small" }, "Noch kein Prüfungstermin eingetragen."),
       passed("schalt") ? el("p", { class: "small" }, "🏁 Schaltkompetenz-Test bestanden.") : null,
       passed("praxis") ? el("p", { class: "small" }, "🎉 Führerscheinprüfung bestanden – herzlichen Glückwunsch!") : null,
       form));

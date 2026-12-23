@@ -1116,3 +1116,6 @@ html.dark .slot.holiday { background: #2f2712; color: #ffd98a; border-color: #7a
 html.dark .hol-count { background: #2f2712; color: #ffd98a; border-color: #7a6223; }
 .hol-list { margin: 6px 0; }
 .hol-list ul { margin: 6px 0 0; padding-left: 18px; font-size: 14px; }
+/* Prüfung mit eingetragenem Ergebnis in „Heute“ */
+.tr.exam.passed { border-color: #2fb36d; }
+.tr.exam.failed { border-color: #e5484d; }
